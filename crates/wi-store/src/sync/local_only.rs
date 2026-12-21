@@ -76,10 +76,14 @@ impl Vault {
         // and orders this write against a connection setup.
         let _guard = PublisherLock::acquire(&self.history)?;
         let path = self.network_file();
-        // An empty directory at the path is a damaged record: it is removed
-        // so the rename below can replace it. A non-empty one is never
-        // removed, and the write fails.
+        // A directory at the path is a damaged record and already reads on.
+        // Turning on leaves it in place, so the switch never reads off in
+        // between. Turning off removes an empty one so the rename below can
+        // replace it; a non-empty one is never removed, and the write fails.
         if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            if on {
+                return Ok(());
+            }
             let _ = std::fs::remove_dir(&path);
         }
         durable::write_atomic(&path, &bytes, self.history.durability())?;
@@ -372,17 +376,69 @@ mod tests {
     }
 
     #[test]
-    fn set_local_only_replaces_an_empty_directory() {
+    fn turning_on_leaves_a_directory_record_in_place() {
         let temp = tempfile::TempDir::new().unwrap();
         let vault = vault(&temp);
         let path = vault.network_file();
-        for on in [false, true] {
-            std::fs::create_dir_all(&path).unwrap();
-            vault.set_local_only(on).unwrap();
-            assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
-            assert_eq!(vault.local_only().unwrap(), on);
-            std::fs::remove_file(&path).unwrap();
-        }
+        std::fs::create_dir_all(&path).unwrap();
+        vault.set_local_only(true).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_dir());
+        assert!(vault.local_only().unwrap());
+    }
+
+    #[test]
+    fn turning_on_never_reads_off_when_the_write_cannot_happen() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir_all(path.with_extension("tmp")).unwrap();
+        vault.set_local_only(true).unwrap();
+        assert!(vault.local_only().unwrap());
+    }
+
+    #[test]
+    fn turning_on_leaves_a_non_empty_directory_record_in_place() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("kept"), b"kept").unwrap();
+        vault.set_local_only(true).unwrap();
+        assert_eq!(std::fs::read(path.join("kept")).unwrap(), b"kept");
+        assert!(vault.local_only().unwrap());
+    }
+
+    #[test]
+    fn turning_off_removes_an_empty_directory_record() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        std::fs::create_dir_all(&path).unwrap();
+        vault.set_local_only(false).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        assert!(!vault.local_only().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir_all(path.with_extension("tmp")).unwrap();
+        assert!(vault.set_local_only(false).is_err());
+        assert!(!vault.local_only().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn turning_on_replaces_a_symlink() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = temp.path().join("elsewhere.json");
+        std::fs::write(&target, b"kept").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        vault.set_local_only(true).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        assert!(vault.local_only().unwrap());
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
     }
 
     #[test]

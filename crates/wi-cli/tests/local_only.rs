@@ -545,6 +545,17 @@ fn setup_online_repairs_a_directory_record() {
     assert_eq!(f.json(&["sync", "status"])["local_only"], false);
 }
 
+#[test]
+fn setup_local_keeps_a_directory_record_on() {
+    let f = Fixture::new();
+    f.ok(&["setup"]);
+    let record = f.path("vault/.git/wi/network.json");
+    fs::create_dir_all(&record).unwrap();
+    f.ok(&["setup", "--local"]);
+    assert!(fs::symlink_metadata(&record).unwrap().is_dir());
+    assert_eq!(f.json(&["sync", "status"])["local_only"], true);
+}
+
 /// The keys of a JSON object, sorted.
 fn keys(value: &Value) -> Vec<String> {
     let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
