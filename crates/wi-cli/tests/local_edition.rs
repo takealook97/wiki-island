@@ -130,7 +130,7 @@ impl Fixture {
     }
     fn network_files(&self) -> usize {
         let mut found = 0;
-        let mut stack = vec![self.path("data")];
+        let mut stack = vec![self.path("data"), self.path("vault")];
         while let Some(dir) = stack.pop() {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -159,6 +159,71 @@ fn network_commands_refuse_with_the_edition_sentence() {
         );
     }
     assert_eq!(f.network_files(), 0, "the edition records no switch");
+}
+
+/// Every file and folder under the fixture, except the stand-in binaries.
+fn tree(f: &Fixture) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![f.temp.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            found.push(path.clone());
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn network_commands_refuse_first_without_a_usable_vault() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.path("empty")).unwrap();
+    for vault in [f.path("empty"), f.path("missing")] {
+        let before = tree(&f);
+        for args in NETWORK_COMMANDS {
+            let mut full = vec!["--vault", vault.to_str().unwrap()];
+            full.extend_from_slice(args);
+            let out = f.run_recorded(&full);
+            assert!(!out.status.success(), "{full:?}: {out:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr).trim_end(),
+                format!("error: {REFUSAL}"),
+                "{full:?}: one plain sentence"
+            );
+        }
+        for args in [&["sync", "status"][..], &["publish", "notion", "status"]] {
+            let mut full = vec!["--vault", vault.to_str().unwrap()];
+            full.extend_from_slice(args);
+            assert_eq!(f.ok(&full).trim_end(), LINE, "{full:?}");
+            full.push("--json");
+            let value: Value = serde_json::from_str(&f.ok(&full)).unwrap();
+            assert_eq!(value["local_only"], true, "{full:?}: {value}");
+            assert_eq!(value["local_edition"], true, "{full:?}: {value}");
+        }
+        assert_eq!(tree(&f), before, "a refused command created something");
+    }
+    assert_eq!(f.started(), "", "a git or gh process was started");
+}
+
+#[test]
+fn setup_online_and_github_create_nothing() {
+    let f = Fixture::new();
+    let before = tree(&f);
+    for args in [&["setup", "--online"][..], &["setup", "--github"]] {
+        let out = f.run_recorded(args);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).trim_end(),
+            format!("error: {REFUSAL}"),
+            "{args:?}"
+        );
+    }
+    assert_eq!(tree(&f), before, "setup ran before the refusal");
+    assert!(!f.path("vault").exists());
 }
 
 #[test]

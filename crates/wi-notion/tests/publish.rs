@@ -544,3 +544,64 @@ fn relative_wikilinks_resolve_from_the_source_notes_folder() {
     assert!(source.contains("./missing.md"), "{source}");
     assert!(source.contains("../../outside.md"), "{source}");
 }
+
+/// A permit that allows `allowed` requests and refuses every later one.
+fn permit_for(allowed: usize) -> (wi_notion::Permit, Arc<Mutex<usize>>) {
+    let asked = Arc::new(Mutex::new(0));
+    let counter = asked.clone();
+    let permit = wi_notion::Permit::new(move || {
+        let mut asked = counter.lock().unwrap();
+        *asked += 1;
+        *asked <= allowed
+    });
+    (permit, asked)
+}
+
+#[test]
+fn a_withdrawn_permit_stops_the_run_before_the_next_request() {
+    let mock = Mock::new(|request, _| success(request));
+    let dir = tempfile::tempdir().unwrap();
+    let mut map = MapStore::open(dir.path().join("map.json")).unwrap();
+    let mut options = mock.options();
+    let (permit, asked) = permit_for(1);
+    options.permit = Some(permit);
+    let error = publish(&source("hello"), &Token, &mut map, &options).unwrap_err();
+    assert!(matches!(error, wi_notion::Error::Refused), "{error:?}");
+    assert_eq!(mock.log().len(), 1, "{:?}", mock.log());
+    assert_eq!(mock.log()[0].method, "POST");
+    assert_eq!(*asked.lock().unwrap(), 2);
+}
+
+#[test]
+fn a_withdrawn_permit_stops_a_retry() {
+    let mock = Mock::new(|request, _| {
+        if request.method == "PATCH" && request.path.starts_with("/v1/pages/") {
+            (503, json!({}))
+        } else {
+            success(request)
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut map = MapStore::open(dir.path().join("map.json")).unwrap();
+    let mut options = mock.options();
+    // Create, then the first page update gets 503; its retry is refused.
+    let (permit, _) = permit_for(2);
+    options.permit = Some(permit);
+    let error = publish(&source("hello"), &Token, &mut map, &options).unwrap_err();
+    assert!(matches!(error, wi_notion::Error::Refused), "{error:?}");
+    let methods: Vec<_> = mock.log().iter().map(|r| r.method.clone()).collect();
+    assert_eq!(methods, ["POST", "PATCH"]);
+}
+
+#[test]
+fn a_permit_that_allows_sends_as_before() {
+    let mock = Mock::new(|request, _| success(request));
+    let dir = tempfile::tempdir().unwrap();
+    let mut map = MapStore::open(dir.path().join("map.json")).unwrap();
+    let mut options = mock.options();
+    let (permit, asked) = permit_for(usize::MAX);
+    options.permit = Some(permit);
+    let report = publish(&source("hello"), &Token, &mut map, &options).unwrap();
+    assert_eq!(report.created, ["note"]);
+    assert_eq!(*asked.lock().unwrap(), mock.log().len());
+}

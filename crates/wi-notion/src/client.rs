@@ -30,6 +30,7 @@ pub(crate) struct Client {
     interval: Duration,
     last: Option<Instant>,
     max_retries: u32,
+    permit: Option<crate::publish::Permit>,
 }
 
 impl Client {
@@ -52,6 +53,7 @@ impl Client {
                 .map_err(|_| Error::Options("request rate is too small"))?,
             last: None,
             max_retries: options.max_retries,
+            permit: options.permit.clone(),
         })
     }
 
@@ -74,6 +76,9 @@ impl Client {
                 && let Some(wait) = self.interval.checked_sub(last.elapsed())
             {
                 std::thread::sleep(wait);
+            }
+            if self.permit.as_ref().is_some_and(|permit| !permit.allowed()) {
+                return Err(Error::Refused);
             }
             let request = ureq::http::Request::builder()
                 .method(method)

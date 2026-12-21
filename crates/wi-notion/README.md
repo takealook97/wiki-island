@@ -9,7 +9,11 @@ background task. Capture, search, reads and MCP must not call it.
 archive flag. `PublishOptions::new(parent_page_id)` defaults to the production
 HTTPS API, three requests per second, a 30-second request timeout and three
 retries. The API version is pinned to `2026-03-11`. Tests may override the address
-with an explicit loopback HTTP endpoint. Redirects are disabled.
+with an explicit loopback HTTP endpoint. Redirects are disabled. An optional
+`PublishOptions::permit` (`Permit::new(|| allowed)`) is asked immediately before
+every request, each retry included; when it answers `false` the call ends with
+`Error::Refused` before anything more is sent, and the refusal is never reported
+as a per-note failure.
 
 `publish(source, tokens, map, options)` returns `PublishReport` with created,
 updated, unchanged and archived permalinks, per-note failures and mapper warnings.

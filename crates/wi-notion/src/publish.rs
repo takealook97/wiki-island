@@ -4,6 +4,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::Duration,
 };
 
@@ -23,6 +24,27 @@ pub trait NoteSource {
     fn notes(&self) -> Result<Vec<PublishNote>>;
 }
 
+/// Asked immediately before every request, each retry included. `false`
+/// ends the call with `Error::Refused` before anything is sent.
+#[derive(Clone)]
+pub struct Permit(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl Permit {
+    pub fn new(allowed: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(allowed))
+    }
+
+    pub(crate) fn allowed(&self) -> bool {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for Permit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Permit")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PublishOptions {
     pub parent_page_id: String,
@@ -32,6 +54,8 @@ pub struct PublishOptions {
     pub max_retries: u32,
     /// Production must use HTTPS; plain HTTP is allowed only on loopback for tests.
     pub api_base_url: String,
+    /// When set, every request waits for this permit; `None` always sends.
+    pub permit: Option<Permit>,
 }
 
 impl PublishOptions {
@@ -43,6 +67,7 @@ impl PublishOptions {
             timeout: Duration::from_secs(30),
             max_retries: 3,
             api_base_url: "https://api.notion.com/v1".into(),
+            permit: None,
         }
     }
 
@@ -90,6 +115,8 @@ pub struct PublishReport {
 
 /// The caller serializes map access and holds no engine lock during this call.
 /// Dry runs report planned transitions without reading tokens or writing the map.
+/// A permit refusal ends the whole call with `Error::Refused`; it is never
+/// reported as a per-note failure.
 pub fn publish(
     source: &dyn NoteSource,
     tokens: &dyn TokenSource,
@@ -138,6 +165,7 @@ pub fn publish(
             Ok(()) => {
                 created.insert(note.permalink.clone());
             }
+            Err(Error::Refused) => return Err(Error::Refused),
             Err(error) => {
                 failed.insert(note.permalink.clone());
                 report.failed.push(PublishFailure {
@@ -195,6 +223,9 @@ pub fn publish(
             Ok(())
         })();
         if let Err(error) = result {
+            if matches!(error, Error::Refused) {
+                return Err(error);
+            }
             report.failed.push(PublishFailure {
                 permalink: note.permalink.clone(),
                 reason: error.to_string(),
@@ -228,6 +259,9 @@ pub fn publish(
             Ok(())
         })();
         if let Err(error) = result {
+            if matches!(error, Error::Refused) {
+                return Err(error);
+            }
             report.failed.push(PublishFailure {
                 permalink: key,
                 reason: error.to_string(),

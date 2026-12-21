@@ -13,6 +13,9 @@ use super::{naming_plan, setup_name};
 pub(crate) struct Choices<'a> {
     pub(crate) primary: bool,
     pub(crate) name: Option<&'a str>,
+    /// `--local`: recorded as soon as the vault exists, before the
+    /// background service is registered or started.
+    pub(crate) local: bool,
 }
 
 /// Preserve the invocation path of a package-manager symlink in a stable bin folder.
@@ -149,10 +152,9 @@ pub(crate) fn setup(
     binary: &Path,
     codex_home: Option<&Path>,
     runner: &service::Runner,
-    primary: bool,
-    name: Option<&str>,
+    choices: Choices<'_>,
 ) -> Result<Output> {
-    setup_name::check(name)?;
+    setup_name::check(choices.name)?;
     setup_with_options(
         root,
         home,
@@ -160,7 +162,7 @@ pub(crate) fn setup(
         codex_home,
         runner,
         wi_store::OpenOptions::default(),
-        Choices { primary, name },
+        choices,
     )
     .map_err(|error| {
         keep_owner_sentence(
@@ -187,7 +189,11 @@ fn setup_with_options(
     options: wi_store::OpenOptions,
     choices: Choices<'_>,
 ) -> Result<Output> {
-    let Choices { primary, name } = choices;
+    let Choices {
+        primary,
+        name,
+        local,
+    } = choices;
     let home = std::path::absolute(home)?;
     let home = home.as_path();
     let absolute = std::path::absolute(root)?;
@@ -263,6 +269,11 @@ fn setup_with_options(
     // Inside a file-synced folder the vault starts in folder mode (history
     // in this device's data folder); otherwise in git mode.
     let (vault, _) = Vault::init_with(&root, options)?;
+    // Before any later step can start a network-enabled watcher; it stays
+    // on if a later step fails.
+    if local {
+        vault.set_local_only(true)?;
+    }
     if primary {
         vault.set_primary_device()?;
     }

@@ -58,6 +58,9 @@ impl Vault {
         }
         let branch = "main".to_owned();
         let _guard = PublisherLock::acquire(&self.history)?;
+        // The switch may have turned on while this waited for the lock;
+        // `set_local_only` writes under the same lock.
+        self.refuse_local_only()?;
         self.save_sync(
             CONFIG,
             &Config {

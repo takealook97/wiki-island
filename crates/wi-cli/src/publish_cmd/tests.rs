@@ -193,9 +193,9 @@ fn parent_accepts_page_links_and_ids() {
 fn setup_keeps_the_token_out_of_the_vault_and_data_directory() {
     let f = fixture();
     let secrets = Memory::default();
-    assert!(setup_with(&f.vault, PARENT, "short", &secrets).is_err());
+    assert!(setup_with(&f.vault, PARENT, &|| Ok("short".into()), &secrets).is_err());
     assert!(secrets.0.lock().unwrap().is_empty());
-    setup_with(&f.vault, PARENT, TOKEN, &secrets).unwrap();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &secrets).unwrap();
     assert_eq!(
         *secrets.0.lock().unwrap(),
         [(f.vault.vault_id().to_owned(), TOKEN.to_owned())]
@@ -223,7 +223,7 @@ fn unconfigured_device_neither_publishes_nor_starts_a_thread() {
 fn publishes_only_committed_notes_and_is_idempotent() {
     let f = fixture();
     let mock = Mock::new();
-    setup_with(&f.vault, PARENT, TOKEN, &Memory::default()).unwrap();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &Memory::default()).unwrap();
     save(&f.vault, "a.md", "# A\n\nhello\n");
     // Uncommitted working-tree bytes are never published.
     std::fs::write(f.vault.root().join("draft.md"), "# Draft\n").unwrap();
@@ -264,7 +264,7 @@ fn publishes_only_committed_notes_and_is_idempotent() {
 fn failures_back_off_and_background_attempts_wait() {
     let f = fixture();
     let mock = Mock::new();
-    setup_with(&f.vault, PARENT, TOKEN, &Memory::default()).unwrap();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &Memory::default()).unwrap();
     save(&f.vault, "a.md", "# A\n");
     mock.status.store(401, Ordering::Relaxed);
     let failed = publish_now(&f.vault, &Token, Some(&mock.base), false).unwrap();
@@ -287,7 +287,7 @@ fn failures_back_off_and_background_attempts_wait() {
 fn background_thread_publishes_after_the_tip_settles_and_stops() {
     let f = fixture();
     let mock = Mock::new();
-    setup_with(&f.vault, PARENT, TOKEN, &Memory::default()).unwrap();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &Memory::default()).unwrap();
     save(&f.vault, "a.md", "# A\n");
     let root = f.vault.root().to_path_buf();
     let base = f.temp.path().to_path_buf();
@@ -331,13 +331,14 @@ fn a_parent_with_multibyte_characters_is_refused_without_panicking() {
 fn setup_cannot_switch_the_parent_while_a_first_publish_is_running() {
     let f = fixture();
     let mock = Mock::new();
-    setup_with(&f.vault, PARENT, TOKEN, &Memory::default()).unwrap();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &Memory::default()).unwrap();
     save(&f.vault, "a.md", "# A\n");
     struct Switch<'a>(&'a Vault, std::cell::Cell<bool>);
     impl TokenSource for Switch<'_> {
         fn token(&self) -> wi_notion::Result<String> {
             let other = "33333333-3333-3333-3333-333333333333";
-            let refused = setup_with(self.0, other, TOKEN, &Memory::default()).is_err();
+            let refused =
+                setup_with(self.0, other, &|| Ok(TOKEN.into()), &Memory::default()).is_err();
             self.1.set(refused);
             Ok(TOKEN.to_owned())
         }
@@ -387,10 +388,50 @@ fn windows_secret_store_and_token_source_use_the_same_vault_target() {
 }
 
 #[test]
+fn setup_rechecks_the_switch_after_reading_the_token() {
+    let f = fixture();
+    let secrets = Memory::default();
+    let read = || -> Result<String> {
+        // `wi setup --local` finishes while the owner types the token.
+        f.vault.set_local_only(true)?;
+        Ok(TOKEN.into())
+    };
+    let error = setup_with(&f.vault, PARENT, &read, &secrets).unwrap_err();
+    assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_REFUSAL);
+    assert!(secrets.0.lock().unwrap().is_empty(), "the token was stored");
+    assert_eq!(configured(&f.vault).unwrap(), None);
+    assert!(!state_dir(&f.vault).unwrap().join("config.json").exists());
+}
+
+#[test]
+fn a_publish_run_stops_when_the_switch_turns_on_and_records_no_backoff() {
+    let f = fixture();
+    let mock = Mock::new();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &Memory::default()).unwrap();
+    save(&f.vault, "a.md", "# A\n");
+    save(&f.vault, "b.md", "# B\n");
+    let state = state_dir(&f.vault).unwrap().join("state.json");
+    let before = std::fs::read(&state).ok();
+    // The switch turns on while the token is read, after the entry check
+    // admitted the run and before the first request.
+    struct Flip<'a>(&'a Vault);
+    impl TokenSource for Flip<'_> {
+        fn token(&self) -> wi_notion::Result<String> {
+            self.0.set_local_only(true).unwrap();
+            Ok(TOKEN.into())
+        }
+    }
+    let error = publish_now(&f.vault, &Flip(&f.vault), Some(&mock.base), true).unwrap_err();
+    assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_REFUSAL);
+    assert_eq!(mock.count(), 0, "a request was sent");
+    assert_eq!(std::fs::read(&state).ok(), before, "backoff was recorded");
+}
+
+#[test]
 fn local_only_starts_no_publisher_and_background_publish_refuses() {
     let f = fixture();
     let mock = Mock::new();
-    setup_with(&f.vault, PARENT, TOKEN, &Memory::default()).unwrap();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &Memory::default()).unwrap();
     save(&f.vault, "a.md", "# A\n");
     f.vault.set_local_only(true).unwrap();
     let handle = start_with(
