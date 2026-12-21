@@ -84,6 +84,8 @@ Extractor dependencies are pinned because their behavior contributes to run iden
 
 ## wi-notion
 
+Optional in `wi-cli`, behind its default `network` feature; the local edition (`--no-default-features`) does not build it.
+
 Reuses `wi-note` for canonical note parsing, `wi-history` for atomic durable map
 replacement, `pulldown-cmark` for structured Markdown mapping, `serde` and
 `serde_json` for blocks and device-local state, `sha2` for publication hashes,
@@ -113,7 +115,7 @@ Uses `wi-store` for all vault writes and eligibility, `wi-note`, `wi-lifecycle` 
 
 ## wi-cli
 
-Workspace crates `wi-notion` (Notion view) and `wi-history` (durable publish state); `clap` 4 (derive, `env`; subcommands, help, `WI_VAULT`), `anyhow` 1 (error context at the binary boundary; libraries stay typed), `serde_json`, `tokio` for the stdio entry point, and `tempfile` (dev) for CLI and crash tests.
+Workspace crates `wi-notion` (Notion view; optional behind the default `network` feature) and `wi-history` (durable publish state); `clap` 4 (derive, `env`; subcommands, help, `WI_VAULT`), `anyhow` 1 (error context at the binary boundary; libraries stay typed), `serde_json`, `tokio` for the stdio entry point, and `tempfile` (dev) for CLI and crash tests.
 
 ## wi-bench
 
@@ -141,4 +143,4 @@ CI runs two checks on every change ([CONTRIBUTING](../CONTRIBUTING.md#policy-che
 
 The compatibility judgments are inferences from the license texts, not legal advice. A license outside this list needs a written judgment before it is added.
 
-**Network clients.** `sh scripts/check-offline-tree.sh` inspects the normal (not dev, not build) dependency trees of `wi-mcp`, `wi-store` and `wi-index`, on `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`, from any host. It fails when a tree contains `reqwest`, `ureq`, `hyper`, `hyper-util`, `h2`, `rustls`, `native-tls`, `openssl`, `openssl-sys`, `schannel`, `curl`, `curl-sys`, `socket2`, `tungstenite`, `isahc`, `attohttpc`, `minreq` or `webpki-roots`, or when `tokio` or `mio` has its `net` feature enabled (`cargo tree -e features`). `tokio` itself is allowed, and so is `mio` without `net`, which the file watcher uses as its event loop on Linux, and type-only crates such as `http` are not listed. `wi-notion` is outside the check on purpose: its `ureq` client is the optional publisher. The check covers dependency trees, not the `std::net` use of any crate and not the runtime behavior of the `wi` binary.
+**Network clients.** `sh scripts/check-offline-tree.sh` inspects the normal (not dev, not build) dependency trees of `wi-mcp`, `wi-store` and `wi-index`, on `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `x86_64-pc-windows-msvc`, from any host. It fails when a tree contains `reqwest`, `ureq`, `hyper`, `hyper-util`, `h2`, `rustls`, `native-tls`, `openssl`, `openssl-sys`, `schannel`, `curl`, `curl-sys`, `socket2`, `tungstenite`, `isahc`, `attohttpc`, `minreq` or `webpki-roots`, or when `tokio` or `mio` has its `net` feature enabled (`cargo tree -e features`). `tokio` itself is allowed, and so is `mio` without `net`, which the file watcher uses as its event loop on Linux, and type-only crates such as `http` are not listed. `wi-notion` is outside the check on purpose: its `ureq` client is the optional publisher. A second pass inspects `wiki-island` built with `--no-default-features` (the local edition) on the same targets with the same rules, so that binary links no listed client. The check covers dependency trees, not the `std::net` use of any crate, not subprocesses, and not the runtime behavior of the standard `wi` binary, which contains the Notion client.

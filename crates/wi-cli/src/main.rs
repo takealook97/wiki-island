@@ -6,6 +6,7 @@ mod brief;
 mod dispatch;
 mod display_path;
 mod doctor;
+mod edition;
 mod error_codes;
 mod error_text;
 mod errors;

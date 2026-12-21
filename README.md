@@ -123,6 +123,8 @@ On Windows run `wi uninstall`, then remove the program folder: [operations](docs
 
 Your notes stay on your computer unless you connect a remote or a Notion view. Saving, searching, reading and every AI-app tool work offline; only `wi sync`, `wi publish`, `wi setup --github` (which asks GitHub for your account name and finds or creates your private notes repository) and the background care you set up for sync and publishing use the network. `wi sync setup <url>` only remembers the address. After `wi setup --local` none of these send anything until `wi setup --online`; a file-sync service holding the folder still copies it. wiki-island calls no AI model. Your AI apps read notes only through the local connection `wi setup` registered.
 
+The local edition is a build with no sync or publishing code at all: `wi sync`, `wi publish` and `wi setup --github` or `--online` answer with one sentence and send nothing, and `wi --version` ends in `(local edition)`. Release archives and the install scripts install the standard edition; build the local edition from source with `cargo install --path crates/wi-cli --locked --no-default-features`.
+
 ## Everyday commands
 
 Most people never need these. Every command accepts `--json` and `--vault <folder>`; `wi --help` lists them all.

@@ -1,4 +1,5 @@
 //! Remote synchronization against a temporary bare repository only.
+#![cfg(feature = "remote")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;

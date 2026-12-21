@@ -77,6 +77,7 @@ pub(crate) fn doctor(vault: &Vault) -> Result<Output> {
     let mut json = serde_json::to_value(&report)?;
     json["work_requests"] = serde_json::to_value(vault.work_requests()?)?;
     json["local_only"] = serde_json::json!(local_only);
+    json["local_edition"] = serde_json::json!(wi_store::LOCAL_EDITION);
     json["index_degraded"] = serde_json::to_value(&vault.open_report().index_degraded)?;
     Ok(Output { json, human })
 }
@@ -86,6 +87,7 @@ fn network_check(vault: &Vault, local_only: bool) -> wi_store::Check {
     let sync = vault.sync_status().is_ok_and(|status| status.configured);
     let notion = super::publish_cmd::configured(vault).is_ok_and(|parent| parent.is_some());
     let detail = match (local_only, sync, notion) {
+        _ if wi_store::LOCAL_EDITION => super::edition::LOCAL_EDITION_DOCTOR,
         (true, _, _) => "Local only: nothing leaves this device.",
         (false, true, true) => "Sync and Notion publishing are connected.",
         (false, true, false) => "Sync is connected.",

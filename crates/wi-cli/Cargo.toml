@@ -21,12 +21,18 @@ wi-docs = { path = "../wi-docs" }
 wi-note = { path = "../wi-note" }
 wi-store = { path = "../wi-store" }
 wi-mcp = { path = "../wi-mcp" }
-wi-notion = { path = "../wi-notion" }
+wi-notion = { path = "../wi-notion", optional = true }
 wi-history = { path = "../wi-history" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 serde_json = "1"
+
+[features]
+default = ["network"]
+# Sync with a git remote, `wi setup --github` and Notion publishing. Built
+# without it, the binary is the local edition: it cannot send notes anywhere.
+network = ["dep:wi-notion", "wi-store/remote"]
 
 [target.'cfg(windows)'.dependencies]
 wi-index = { path = "../wi-index" }

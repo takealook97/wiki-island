@@ -40,6 +40,13 @@ fn apply_local_only(vault: &Vault, local: bool, online: bool, output: &mut Outpu
         return Ok(());
     }
     let on = vault.local_only()?;
+    if wi_store::LOCAL_EDITION {
+        output.human.push('\n');
+        output.human.push_str(super::edition::LOCAL_EDITION_LINE);
+        output.json["local_only"] = json!(true);
+        output.json["local_edition"] = json!(true);
+        return Ok(());
+    }
     if on {
         output.human.push_str(
             "\nLocal only is on: these notes stay on this device, and sync and publishing are off.",
@@ -85,6 +92,9 @@ pub(crate) fn run_standalone(
                 let vault = Vault::open(&root)?;
                 apply_local_only(&vault, local, online, &mut output)?;
                 if github {
+                    if wi_store::LOCAL_EDITION {
+                        anyhow::bail!(wi_store::LOCAL_EDITION_REFUSAL);
+                    }
                     if vault.local_only()? {
                         anyhow::bail!(wi_store::LOCAL_ONLY_REFUSAL);
                     }

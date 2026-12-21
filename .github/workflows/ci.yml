@@ -98,6 +98,22 @@ jobs:
       - run: sh scripts/check-docs.sh
       - run: sh scripts/tests/check_docs_test.sh
 
+  # The local edition: the wiki-island package built without the `network` feature, which has
+  # no sync or publishing code. Its own tests prove the refusals and that no git or gh starts.
+  local-edition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p wiki-island --no-default-features --all-targets -- -D warnings
+      - run: cargo test -p wiki-island --no-default-features --no-fail-fast
+
   # A real systemd user manager: wi setup installs and starts the unit, doctor reports it and
   # uninstall removes it. Lingering starts the runner user's manager without a login session.
   linux-systemd:

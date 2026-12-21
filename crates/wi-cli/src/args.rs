@@ -9,7 +9,7 @@ use super::lifecycle_cmd;
 use super::{publish_cmd, sync_cmd};
 
 #[derive(Parser)]
-#[command(name = "wi", version, about = "wiki-island personal knowledge engine")]
+#[command(name = "wi", version = super::edition::VERSION, about = "wiki-island personal knowledge engine")]
 pub(crate) struct Cli {
     /// Notes folder (default: $WI_VAULT, else ~/wiki-island; uses the current folder when it is a vault).
     #[arg(long, global = true, env = "WI_VAULT")]

@@ -1,6 +1,8 @@
 //! Oversized-file excludes.
 
-use wi_history::{PublisherLock, SyncRepo, durable};
+#[cfg(feature = "remote")]
+use wi_history::SyncRepo;
+use wi_history::{PublisherLock, durable};
 
 use crate::error::Result;
 use crate::vault::Vault;
@@ -9,6 +11,7 @@ use crate::work::{WorkKind, WorkRequest};
 use super::*;
 
 impl Vault {
+    #[cfg(feature = "remote")]
     pub(super) fn exclude_large_files(&self) -> Result<Vec<String>> {
         self.release_large_excludes(None)?;
         let mut large = Vec::new();

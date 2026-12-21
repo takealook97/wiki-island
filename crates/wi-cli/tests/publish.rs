@@ -1,5 +1,6 @@
 //! `wi publish notion` surface without network or keychain access. Homes,
 //! data and caches are temporary.
+#![cfg(feature = "network")]
 use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
