@@ -371,16 +371,40 @@ fn mcp_round_trip_works() {
     assert!(f.started().is_empty(), "{}", f.started());
 }
 
+/// The longest the watcher may run before the test kills it and fails.
+const WATCH_DEADLINE: Duration = Duration::from_secs(30);
+
 #[test]
 fn watch_ingests_a_dropped_note() {
     let f = Fixture::new();
     f.setup();
     let mut watch = f.command(&["watch", "--duration", "3"], true);
-    let child = support::spawn(watch.stdout(Stdio::null()).stderr(Stdio::null()));
+    let mut child = support::spawn(watch.stdout(Stdio::null()).stderr(Stdio::null()));
     std::thread::sleep(Duration::from_millis(1000));
     fs::write(f.path("vault/dropped.md"), "a dropped watcher word\n").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{out:?}");
+    let deadline = std::time::Instant::now() + WATCH_DEADLINE;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the watcher did not exit within {WATCH_DEADLINE:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status:?}");
+    // Read with plain git before any other wi command: a later session
+    // ingests by itself, so only this shows the watcher recorded the note.
+    let log = Command::new("git")
+        .arg("-C")
+        .arg(f.path("vault"))
+        .args(["log", "--oneline", "--", "dropped.md"])
+        .output()
+        .unwrap();
+    assert!(log.status.success(), "{log:?}");
+    assert!(!log.stdout.is_empty(), "the watcher recorded no history");
     let found = f.json(&["search", "watcher"]);
     assert_eq!(found["hits"][0]["rel_path"], "dropped.md", "{found}");
     assert!(f.started().is_empty(), "{}", f.started());
