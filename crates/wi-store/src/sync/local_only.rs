@@ -1,12 +1,14 @@
-//! The per-device "local only" switch. While it is on, the engine makes no
-//! network attempt for this notes folder on this device. The switch lives in
-//! device state, outside the notes folder, so it is never synced and
-//! survives uninstall.
+//! The "local only" switch of one notes folder on one device. While it is
+//! on, the engine starts no network step for this folder. The record sits
+//! beside the sync settings in the history's `wi` directory, so every
+//! process that opens the folder reads the same record whatever its
+//! data-root environment; it is never part of the notes, so it is never
+//! synced, and it survives uninstall.
 
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-use wi_history::durable;
+use serde_json::Value;
+use wi_history::{PublisherLock, durable};
 
 use crate::error::{Result, StoreError};
 use crate::vault::Vault;
@@ -23,36 +25,28 @@ pub const LOCAL_EDITION_REFUSAL: &str = "This is the local edition of wiki-islan
 
 const FILE: &str = "network.json";
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// What `set_local_only` writes. Reading goes through `read_switch`.
+#[derive(serde::Serialize)]
 struct Record {
     version: u32,
     local_only: bool,
 }
 
 impl Vault {
-    fn network_file(&self) -> Result<PathBuf> {
-        Ok(self.device_state_dir()?.join(FILE))
+    fn network_file(&self) -> PathBuf {
+        self.sync_file(FILE)
     }
 
-    /// Whether local only is on. An absent file, or no data directory on
-    /// this device, means off; a file that cannot be read or understood
-    /// means on, so a damaged record never sends anything.
-    /// The local edition is always local only and reads no file.
+    /// Whether local only is on; see `LocalOnlySwitch::is_on`.
     pub fn local_only(&self) -> Result<bool> {
-        if LOCAL_EDITION {
-            return Ok(true);
-        }
-        let Ok(path) = self.network_file() else {
-            return Ok(false);
-        };
-        match std::fs::read(&path) {
-            Ok(bytes) => Ok(serde_json::from_slice::<Record>(&bytes)
-                .ok()
-                .filter(|record| record.version == 1)
-                .is_none_or(|record| record.local_only)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(_) => Ok(true),
+        Ok(self.local_only_switch().is_on())
+    }
+
+    /// A reader of this folder's switch that needs no open vault, for a
+    /// check made between network steps on another thread.
+    pub fn local_only_switch(&self) -> LocalOnlySwitch {
+        LocalOnlySwitch {
+            path: self.network_file(),
         }
     }
 
@@ -68,17 +62,16 @@ impl Vault {
                 Err(StoreError::Invalid(LOCAL_EDITION_REFUSAL.into()))
             };
         }
-        let path = self.network_file()?;
-        let dir = path
-            .parent()
-            .ok_or_else(|| StoreError::Invalid("The device state folder is missing.".into()))?;
-        durable::create_dir_durable(dir, self.history.durability())?;
         let bytes = serde_json::to_vec(&Record {
             version: 1,
             local_only: on,
         })
         .map_err(|_| StoreError::Invalid("The local only setting could not be saved.".into()))?;
-        durable::write_atomic(&path, &bytes, self.history.durability())?;
+        // The publisher lock is never held across a network step, so it
+        // serializes concurrent writers (they share one temporary name)
+        // and orders this write against a connection setup.
+        let _guard = PublisherLock::acquire(&self.history)?;
+        durable::write_atomic(&self.network_file(), &bytes, self.history.durability())?;
         Ok(())
     }
 
@@ -92,6 +85,44 @@ impl Vault {
         }
         Ok(())
     }
+}
+
+/// The switch of one notes folder, read afresh on every call.
+#[derive(Debug, Clone)]
+pub struct LocalOnlySwitch {
+    path: PathBuf,
+}
+
+impl LocalOnlySwitch {
+    /// No directory entry at the path means off. Any entry that is not a
+    /// regular file holding a JSON object with `"version": 1` and a
+    /// boolean `"local_only"` means on, so a damaged record never sends
+    /// anything. The local edition is always on and reads no file.
+    pub fn is_on(&self) -> bool {
+        if LOCAL_EDITION {
+            return true;
+        }
+        match std::fs::symlink_metadata(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Ok(meta) if meta.is_file() => {}
+            _ => return true,
+        }
+        let Ok(bytes) = std::fs::read(&self.path) else {
+            return true;
+        };
+        read_switch(&bytes).unwrap_or(true)
+    }
+}
+
+/// The recorded value, or `None` when the bytes are not the expected record.
+fn read_switch(bytes: &[u8]) -> Option<bool> {
+    let Value::Object(record) = serde_json::from_slice::<Value>(bytes).ok()? else {
+        return None;
+    };
+    if record.get("version")?.as_u64()? != 1 {
+        return None;
+    }
+    record.get("local_only")?.as_bool()
 }
 
 #[cfg(all(test, feature = "remote"))]
@@ -128,7 +159,7 @@ mod tests {
         let vault = vault(&temp);
         vault.set_local_only(true).unwrap();
         assert!(vault.local_only().unwrap());
-        let path = vault.network_file().unwrap();
+        let path = vault.network_file();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             r#"{"version":1,"local_only":true}"#
@@ -143,24 +174,177 @@ mod tests {
     fn garbage_file_fails_closed() {
         let temp = tempfile::TempDir::new().unwrap();
         let vault = vault(&temp);
-        let path = vault.network_file().unwrap();
+        let path = vault.network_file();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         for bad in [
             &b"not json"[..],
             br#"{"version":1,"local_only":"no"}"#,
             br#"{"version":2,"local_only":false}"#,
+            br#"[1,false]"#,
+            br#"{"version":1}"#,
+            br#"{"local_only":false}"#,
+            br#"{"version":"1","local_only":false}"#,
+            b"false",
             b"",
         ] {
             std::fs::write(&path, bad).unwrap();
             assert!(vault.local_only().unwrap(), "{bad:?}");
         }
+        std::fs::write(&path, br#"{"version":1,"local_only":false}"#).unwrap();
+        assert!(!vault.local_only().unwrap());
+    }
+
+    #[test]
+    fn a_directory_at_the_path_fails_closed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        std::fs::create_dir_all(vault.network_file()).unwrap();
+        assert!(vault.local_only().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_fails_closed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("missing.json"), &path).unwrap();
+        assert!(vault.local_only().unwrap());
+    }
+
+    #[test]
+    fn the_record_sits_beside_the_sync_settings() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        vault.set_local_only(true).unwrap();
+        let beside = vault.sync_file(super::super::CONFIG).with_file_name(FILE);
+        assert_eq!(vault.network_file(), beside);
+        assert_eq!(beside, vault.root().join(".git/wi").join(FILE));
+        assert!(beside.is_file());
+        let mut stack = vec![temp.path().join("data")];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                assert_ne!(entry.file_name(), FILE, "{:?}", entry.path());
+                if entry.path().is_dir() {
+                    stack.push(entry.path());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn handles_with_different_data_roots_read_the_same_switch() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let first = vault(&temp);
+        let second = Vault::open_placed(
+            temp.path().join("notes"),
+            OpenOptions {
+                index_path: Some(temp.path().join("other-cache/index.sqlite3")),
+            },
+            Placement {
+                data_root: Some(temp.path().join("other-data")),
+                storage: None,
+            },
+        )
+        .unwrap();
+        assert_ne!(
+            first.device_state_dir().unwrap(),
+            second.device_state_dir().unwrap()
+        );
+        first.set_local_only(true).unwrap();
+        assert!(second.local_only().unwrap());
+        second.set_local_only(false).unwrap();
+        assert!(!first.local_only().unwrap());
+    }
+
+    #[test]
+    fn concurrent_switch_writers_all_succeed() {
+        let temp = tempfile::TempDir::new().unwrap();
+        drop(vault(&temp));
+        let root = temp.path().join("notes");
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                let data = temp.path().join("data");
+                let index = temp.path().join("cache/index.sqlite3");
+                std::thread::spawn(move || {
+                    let vault = Vault::open_placed(
+                        root,
+                        OpenOptions {
+                            index_path: Some(index),
+                        },
+                        Placement {
+                            data_root: Some(data),
+                            storage: None,
+                        },
+                    )
+                    .unwrap();
+                    for _ in 0..20 {
+                        vault.set_local_only(true).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(vault(&temp).local_only().unwrap());
+    }
+
+    #[test]
+    fn sync_setup_rechecks_after_waiting_for_its_lock() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        vault
+            .sync_setup("https://example.invalid/first.git")
+            .unwrap();
+        let config = vault.sync_file(super::super::CONFIG);
+        let state = vault.sync_file(super::super::STATE);
+        let saved = (
+            std::fs::read(&config).unwrap(),
+            std::fs::read(&state).unwrap(),
+        );
+        let guard = PublisherLock::acquire(&vault.history).unwrap();
+        let root = vault.root().to_path_buf();
+        let data = temp.path().join("data");
+        let index = temp.path().join("cache/index.sqlite3");
+        let setup = std::thread::spawn(move || {
+            let vault = Vault::open_placed(
+                root,
+                OpenOptions {
+                    index_path: Some(index),
+                },
+                Placement {
+                    data_root: Some(data),
+                    storage: None,
+                },
+            )
+            .unwrap();
+            vault
+                .sync_setup("https://example.invalid/second.git")
+                .map(|_| ())
+        });
+        // The setup passed its first check and now waits for the lock.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::fs::write(vault.network_file(), br#"{"version":1,"local_only":true}"#).unwrap();
+        drop(guard);
+        let refusal = setup.join().unwrap().unwrap_err().to_string();
+        assert!(refusal.contains(LOCAL_ONLY_REFUSAL), "{refusal}");
+        assert_eq!(
+            (
+                std::fs::read(&config).unwrap(),
+                std::fs::read(&state).unwrap()
+            ),
+            saved
+        );
     }
 
     #[test]
     fn online_rewrites_a_garbage_file() {
         let temp = tempfile::TempDir::new().unwrap();
         let vault = vault(&temp);
-        let path = vault.network_file().unwrap();
+        let path = vault.network_file();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"{{{").unwrap();
         vault.set_local_only(false).unwrap();
