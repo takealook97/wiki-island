@@ -46,6 +46,7 @@ pub(crate) fn run(vault: &super::Session, command: PublishCommand) -> Result<Out
     let PublishCommand::Notion { command } = command;
     match command {
         Some(NotionCommand::Setup { parent }) => {
+            refuse_local_only(vault)?;
             let token = read_token()?;
             setup_with(vault, &parent, &token, &KeychainStore)?;
             Ok(Output {
@@ -54,8 +55,12 @@ pub(crate) fn run(vault: &super::Session, command: PublishCommand) -> Result<Out
             })
         }
         Some(NotionCommand::Status) => {
-            let value = status(vault)?;
-            let human = if value["configured"] != true {
+            let mut value = status(vault)?;
+            let local_only = vault.local_only()?;
+            value["local_only"] = json!(local_only);
+            let human = if local_only {
+                "Local only: these notes stay on this device. Run wi setup --online to allow publishing again.".to_owned()
+            } else if value["configured"] != true {
                 "Notion publishing is not set up on this device; run wi publish notion setup --parent <page>.".to_owned()
             } else if value["failures"].as_u64().unwrap_or(0) > 0 {
                 "Notion publishing will retry automatically; your notes are unaffected.".to_owned()
@@ -68,6 +73,7 @@ pub(crate) fn run(vault: &super::Session, command: PublishCommand) -> Result<Out
             Ok(Output { human, json: value })
         }
         None => {
+            refuse_local_only(vault)?;
             // Publish what is committed, including this command's own ingest.
             vault.flush()?;
             let account = vault.vault_id().to_owned();
@@ -91,6 +97,14 @@ pub(crate) fn run(vault: &super::Session, command: PublishCommand) -> Result<Out
             })
         }
     }
+}
+
+/// Refuse a publishing entry point while local only is on.
+fn refuse_local_only(vault: &Vault) -> Result<()> {
+    if vault.local_only()? {
+        bail!(wi_store::LOCAL_ONLY_REFUSAL);
+    }
+    Ok(())
 }
 
 /// Stores a secret for an account. Implementations never log the secret.
@@ -356,6 +370,7 @@ pub(crate) fn publish_now(
     api_base: Option<&str>,
     background: bool,
 ) -> Result<Value> {
+    refuse_local_only(vault)?;
     let Some(parent) = configured(vault)? else {
         bail!(
             "Notion publishing is not set up on this device; run wi publish notion setup --parent <page>."
@@ -499,7 +514,7 @@ pub(crate) fn start_with(
     tokens: Box<dyn TokenSource + Send>,
     open: impl FnOnce() -> Option<Vault> + Send + 'static,
 ) -> Result<Option<PublishHandle>> {
-    if configured(vault)?.is_none() {
+    if vault.local_only()? || configured(vault)?.is_none() {
         return Ok(None);
     }
     let (stop, receive) = std::sync::mpsc::channel();

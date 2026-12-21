@@ -23,6 +23,37 @@ pub(crate) fn sync_exports(vault: &Vault) {
     }
 }
 
+/// Apply `--local` / `--online` after the normal setup and report the switch.
+fn apply_local_only(vault: &Vault, local: bool, online: bool, output: &mut Output) -> Result<()> {
+    if local {
+        vault.set_local_only(true)?;
+    } else if online {
+        vault.set_local_only(false)?;
+        let connected = vault.sync_status().is_ok_and(|status| status.configured)
+            || publish_cmd::configured(vault).is_ok_and(|parent| parent.is_some());
+        output.human.push_str(if connected {
+            "\nLocal only is off; the connections saved earlier are in use again."
+        } else {
+            "\nLocal only is off. Nothing is sent until you connect a remote or a published view."
+        });
+        output.json["local_only"] = json!(false);
+        return Ok(());
+    }
+    let on = vault.local_only()?;
+    if on {
+        output.human.push_str(
+            "\nLocal only is on: these notes stay on this device, and sync and publishing are off.",
+        );
+        if vault.storage_mode() != wi_store::StorageMode::Git {
+            output.human.push_str(
+                "\nThis folder is inside a file-sync service, which still copies it; wiki-island itself sends nothing.",
+            );
+        }
+    }
+    output.json["local_only"] = json!(on);
+    Ok(())
+}
+
 pub(crate) fn run_standalone(
     root: &Option<PathBuf>,
     json: bool,
@@ -37,6 +68,8 @@ pub(crate) fn run_standalone(
             if let Command::Setup {
                 primary,
                 github,
+                local,
+                online,
                 name,
             } = command
             {
@@ -49,7 +82,12 @@ pub(crate) fn run_standalone(
                     primary,
                     name.as_deref(),
                 )?;
+                let vault = Vault::open(&root)?;
+                apply_local_only(&vault, local, online, &mut output)?;
                 if github {
+                    if vault.local_only()? {
+                        anyhow::bail!(wi_store::LOCAL_ONLY_REFUSAL);
+                    }
                     let message = sync_cmd::github(&root)?;
                     output.human.push_str(&format!("\n{message}"));
                     output.json["sync"] = json!(message);

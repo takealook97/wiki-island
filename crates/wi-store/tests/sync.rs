@@ -1065,3 +1065,30 @@ fn editor_save_before_displaced_recheck_is_kept(size: usize) {
         request.kind == wi_store::WorkKind::ConflictCopy && request.path == name
     }));
 }
+
+#[test]
+fn local_only_refuses_every_transport_entry_point_and_resumes_when_off() {
+    let p = Pair::new();
+    let a = p.a.open();
+    write(&a, "pending.md", "not sent yet\n");
+    let refs = git(&p.remote, &["for-each-ref"]);
+    let config = a.root().join(".git/wi/sync-config.json");
+    let saved = std::fs::read(&config).unwrap();
+    a.set_local_only(true).unwrap();
+    for error in [
+        a.sync().unwrap_err(),
+        a.sync_background().unwrap_err(),
+        a.sync_setup("file:///elsewhere.git").unwrap_err(),
+    ] {
+        assert!(
+            error.to_string().contains(wi_store::LOCAL_ONLY_REFUSAL),
+            "{error}"
+        );
+    }
+    assert!(a.start_sync().unwrap().is_none());
+    assert_eq!(git(&p.remote, &["for-each-ref"]), refs);
+    assert_eq!(std::fs::read(&config).unwrap(), saved);
+    a.set_local_only(false).unwrap();
+    a.sync().unwrap();
+    assert_ne!(git(&p.remote, &["for-each-ref"]), refs);
+}

@@ -114,6 +114,12 @@ pub(crate) enum Command {
         /// Connect a private remote repository using the authenticated GitHub CLI.
         #[arg(long)]
         github: bool,
+        /// Keep these notes on this device only: turn sync and publishing off.
+        #[arg(long, conflicts_with_all = ["github", "online"])]
+        local: bool,
+        /// Turn local only off so sync and publishing can be used again.
+        #[arg(long)]
+        online: bool,
         /// Name this vault so it gets its own entry in every AI app beside
         /// other vaults: 1 to 32 letters, digits, hyphens or underscores.
         #[arg(long)]

@@ -14,9 +14,11 @@ use crate::work::{WorkKind, WorkRequest};
 mod background;
 mod exclusions;
 mod journal;
+mod local_only;
 mod transport;
 
 pub use background::SyncHandle;
+pub use local_only::LOCAL_ONLY_REFUSAL;
 
 const CONFIG: &str = "sync-config.json";
 const STATE: &str = "sync-state.json";
@@ -83,11 +85,13 @@ impl Vault {
     /// One explicit attempt ignores the scheduler backoff. Transport is
     /// outside every engine lock; a fresh local snapshot is taken afterward.
     pub fn sync(&self) -> Result<SyncReport> {
+        self.refuse_local_only()?;
         self.sync_attempt(false)
     }
 
     /// Background attempt honors the device's persisted backoff.
     pub fn sync_background(&self) -> Result<SyncReport> {
+        self.refuse_local_only()?;
         self.sync_attempt(true)
     }
 
