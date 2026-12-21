@@ -11,7 +11,7 @@ mod token;
 pub use mapper::{MappedNote, map_markdown, map_markdown_at};
 pub use mapstore::{MapEntry, MapStore};
 pub use publish::{
-    NoteSource, PublishFailure, PublishNote, PublishOptions, PublishReport, publish,
+    NoteSource, Permit, PublishFailure, PublishNote, PublishOptions, PublishReport, publish,
 };
 pub use token::{KeychainTokenSource, TokenSource};
 
@@ -39,6 +39,8 @@ pub enum Error {
     Limit(&'static str),
     #[error("The publication map belongs to another parent page. Use a separate map.")]
     Parent,
+    #[error("Publishing stopped before the next request because the caller withdrew permission.")]
+    Refused,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
