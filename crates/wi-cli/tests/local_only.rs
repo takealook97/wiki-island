@@ -109,7 +109,11 @@ impl Fixture {
     fn refused(&self, out: &Output) {
         assert!(!out.status.success(), "{out:?}");
         let text = String::from_utf8_lossy(&out.stderr);
-        assert!(text.contains(REFUSAL), "{text}");
+        assert_eq!(
+            text.trim_end(),
+            format!("error: {REFUSAL}"),
+            "one plain sentence"
+        );
         assert!(!self.path("started").exists(), "a process was started");
     }
     fn network_file(&self) -> Vec<PathBuf> {
