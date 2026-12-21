@@ -101,6 +101,8 @@ You can also open the notes folder (`~/wiki-island`, on Windows `%USERPROFILE%\w
 - **A private git repository, with Obsidian as a view.** Keep the notes folder out of synced folders and connect a private remote with `wi sync setup <url>` (or `wi setup --github` when the GitHub CLI is signed in). Background care syncs every few minutes; `wi sync` syncs now. Obsidian can open the same folder.
 - **Notion as a read-only view.** On one device, run `wi publish notion setup --parent <page link>` and paste a Notion integration token; it is kept in the macOS keychain or Windows Credential Manager (not available on Linux). Background care then copies committed notes under that page; `wi publish notion` publishes now and `wi publish notion status` shows the state. Edits made in Notion are not brought back.
 
+To keep the notes on one device only, run `wi setup --local`: sync and publishing are turned off for that folder on that device, and saved connections are kept unused. `wi setup --online` turns them back on.
+
 ## Uninstall
 
 ```sh
@@ -119,7 +121,7 @@ On Windows run `wi uninstall`, then remove the program folder: [operations](docs
 
 ## Privacy
 
-Your notes stay on your computer unless you connect a remote or a Notion view. Saving, searching, reading and every AI-app tool work offline; only `wi sync`, `wi publish`, `wi setup --github` (which asks GitHub for your account name and finds or creates your private notes repository) and the background care you set up for sync and publishing use the network. `wi sync setup <url>` only remembers the address. wiki-island calls no AI model. Your AI apps read notes only through the local connection `wi setup` registered.
+Your notes stay on your computer unless you connect a remote or a Notion view. Saving, searching, reading and every AI-app tool work offline; only `wi sync`, `wi publish`, `wi setup --github` (which asks GitHub for your account name and finds or creates your private notes repository) and the background care you set up for sync and publishing use the network. `wi sync setup <url>` only remembers the address. After `wi setup --local` none of these send anything until `wi setup --online`; a file-sync service holding the folder still copies it. wiki-island calls no AI model. Your AI apps read notes only through the local connection `wi setup` registered.
 
 ## Everyday commands
 

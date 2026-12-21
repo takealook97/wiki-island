@@ -31,6 +31,8 @@ pub(crate) fn doctor(vault: &Vault) -> Result<Output> {
     if let Some(check) = apps_check(vault) {
         report.checks.push(check);
     }
+    let local_only = vault.local_only()?;
+    report.checks.push(network_check(vault, local_only));
     for check in &mut report.checks {
         if check.detail.contains("i/o error") || check.detail.contains("os error") {
             check.detail =
@@ -74,8 +76,28 @@ pub(crate) fn doctor(vault: &Vault) -> Result<Output> {
     }
     let mut json = serde_json::to_value(&report)?;
     json["work_requests"] = serde_json::to_value(vault.work_requests()?)?;
+    json["local_only"] = serde_json::json!(local_only);
     json["index_degraded"] = serde_json::to_value(&vault.open_report().index_degraded)?;
     Ok(Output { json, human })
+}
+
+/// What this device may send for these notes. Reads local files only.
+fn network_check(vault: &Vault, local_only: bool) -> wi_store::Check {
+    let sync = vault.sync_status().is_ok_and(|status| status.configured);
+    let notion = super::publish_cmd::configured(vault).is_ok_and(|parent| parent.is_some());
+    let detail = match (local_only, sync, notion) {
+        (true, _, _) => "Local only: nothing leaves this device.",
+        (false, true, true) => "Sync and Notion publishing are connected.",
+        (false, true, false) => "Sync is connected.",
+        (false, false, true) => "Notion publishing is connected.",
+        (false, false, false) => "Nothing is connected; notes stay on this device.",
+    };
+    wi_store::Check {
+        name: "network",
+        status: "ok",
+        detail: detail.into(),
+        fix: None,
+    }
 }
 
 /// The vault name, its app entry name and the recorded apps whose config no

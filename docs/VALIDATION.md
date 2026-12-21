@@ -217,6 +217,14 @@ Relative links in `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/` and the c
 - `wi-store/tests/folder_mode.rs` and the `wi-history` cloud unit test check that a missing component followed by `..` under a symlinked synced folder still chooses folder mode. `wi-export/tests/views.rs` checks that two open handles of one root under different data directories keep rules, target and backup state apart, with no process-wide registry.
 - `wi-notion/tests/publish.rs` checks that `./` and `../` wikilinks resolve from the source note's folder; missing targets and paths above the root stay text.
 
+## Local only
+
+- `wi-store` unit tests (`sync::local_only`): an absent file is off (`absent_file_means_off`), the switch round-trips (`set_then_read_round_trips`), unreadable or unexpected content is on (`garbage_file_fails_closed`) and `--online` rewrites it (`online_rewrites_a_garbage_file`).
+- `wi-store/tests/sync.rs` `local_only_refuses_every_transport_entry_point_and_resumes_when_off`: with a connected local bare remote, `sync`, `sync_background` and `sync_setup` return the refusal, `start_sync` returns no handle, remote refs and the sync config bytes are unchanged, and turning the switch off syncs again.
+- `wi-cli` unit test `publish_cmd::tests::local_only_starts_no_publisher_and_background_publish_refuses`: the publish thread starter returns no handle, explicit and background `publish_now` refuse, and the loopback mock receives no request.
+- `wi-cli/tests/local_only.rs` (Unix, stand-in service managers): setup records, keeps and clears the switch (`setup_local_records_the_switch`, `plain_setup_keeps_local_only_on`, `uninstall_then_setup_keeps_local_only_on`, `setup_online_turns_it_off`); `--local` with `--github` or `--online` is a parser error before any work (`local_conflicts_with_github_and_online`); `wi setup --github`, `wi sync`, `wi sync setup`, `wi publish notion` and `wi publish notion setup` refuse while recording stand-in `git` and `gh` first on `PATH` are never started and saved settings stay byte-identical (`setup_github_is_refused_while_local_only`, `sync_is_refused_and_starts_no_git`, `sync_setup_is_refused_and_keeps_settings`, `publish_is_refused_and_sends_no_request`, `publish_setup_is_refused_before_reading_a_token`); a remote connected before `--local` syncs after `--online` (`sync_resumes_after_online`); status commands and doctor report the state (`sync_status_reports_local_only`, `publish_status_reports_local_only`, `doctor_shows_the_network_line_in_each_state`).
+- Unmeasured: the file-sync-folder sentence of `wi setup` (no CLI test helper produces folder mode for `wi setup`), and the background sync thread skipping attempts while running (covered only through `sync_background` refusing).
+
 ## Notion view
 
 - `wi-store/tests/view.rs` checks that the committed snapshot reads the branch tip only, skips non-notes, keeps permalinks unique and flags archived notes.

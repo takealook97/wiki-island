@@ -34,6 +34,9 @@ impl Vault {
     /// startup, 60 seconds after the latest observed publication, and at
     /// least every five minutes, subject to persisted transport backoff.
     pub fn start_sync(&self) -> Result<Option<SyncHandle>> {
+        if self.local_only()? {
+            return Ok(None);
+        }
         if self.storage_mode() != wi_history::StorageMode::Git || !self.sync_status()?.configured {
             return Ok(None);
         }
@@ -55,8 +58,12 @@ impl Vault {
                     dirty = Some(Instant::now());
                 }
                 let now = Instant::now();
-                if now.duration_since(last) >= Duration::from_secs(300)
-                    || dirty.is_some_and(|at| now.duration_since(at) >= Duration::from_secs(60))
+                // Local only skips the attempt but keeps the timers, so
+                // turning it off resumes sync without a restart.
+                if !vault.local_only().unwrap_or(true)
+                    && (now.duration_since(last) >= Duration::from_secs(300)
+                        || dirty
+                            .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(60)))
                 {
                     match vault.sync_background() {
                         Ok(report) if !report.deferred => {

@@ -385,3 +385,29 @@ fn windows_secret_store_and_token_source_use_the_same_vault_target() {
     );
     assert!(wi_sys::credential::delete(&target).unwrap());
 }
+
+#[test]
+fn local_only_starts_no_publisher_and_background_publish_refuses() {
+    let f = fixture();
+    let mock = Mock::new();
+    setup_with(&f.vault, PARENT, TOKEN, &Memory::default()).unwrap();
+    save(&f.vault, "a.md", "# A\n");
+    f.vault.set_local_only(true).unwrap();
+    let handle = start_with(
+        &f.vault,
+        Timing::default(),
+        Some(mock.base.clone()),
+        Box::new(Token),
+        || None,
+    )
+    .unwrap();
+    assert!(handle.is_none());
+    for background in [true, false] {
+        let error = publish_now(&f.vault, &Token, Some(&mock.base), background).unwrap_err();
+        assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_REFUSAL);
+    }
+    assert_eq!(mock.count(), 0);
+    f.vault.set_local_only(false).unwrap();
+    publish_now(&f.vault, &Token, Some(&mock.base), false).unwrap();
+    assert!(mock.count() > 0);
+}

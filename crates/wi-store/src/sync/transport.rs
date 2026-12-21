@@ -41,6 +41,7 @@ impl Vault {
 
     /// Configure an existing remote. This does not contact it.
     pub fn sync_setup(&self, url: &str) -> Result<SyncStatus> {
+        self.refuse_local_only()?;
         if self.storage_mode() != wi_history::StorageMode::Git {
             return Err(invalid(
                 "This folder already uses file sync; git remote sync needs git mode.",

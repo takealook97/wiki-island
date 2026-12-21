@@ -131,6 +131,7 @@ fn store_sentence(error: &StoreError, root: &Root) -> String {
             })
         }
         StoreError::Edit(refusal) => edit_refused(root, refusal),
+        StoreError::Invalid(message) if message == wi_store::LOCAL_ONLY_REFUSAL => message.clone(),
         StoreError::Invalid(message) => match root.plain(message) {
             Some(reason) => format!(
                 "The request could not be carried out ({reason}). Check the command and try again."

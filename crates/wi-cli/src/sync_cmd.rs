@@ -27,23 +27,29 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
         }
         Some(SyncCommand::Status) => {
             let status = vault.sync_status()?;
-            let human = if !status.configured {
+            let local_only = vault.local_only()?;
+            let human = if local_only {
+                "Local only: these notes stay on this device. Run wi setup --online to allow sync again."
+            } else if !status.configured {
                 "Sync is not connected; run wi sync setup <url>."
             } else if status.failures > 0 {
                 "Notes are saved here; sync will retry automatically."
             } else {
                 "Sync is connected."
             };
+            let mut json = serde_json::to_value(status)?;
+            json["local_only"] = serde_json::json!(local_only);
             Ok(Output {
                 human: human.into(),
-                json: serde_json::to_value(status)?,
+                json,
             })
         }
         None => {
             let report = match vault.sync() {
                 Ok(report) => report,
                 Err(error) => {
-                    if let Ok(status) = vault.sync_status()
+                    if !vault.local_only().unwrap_or(true)
+                        && let Ok(status) = vault.sync_status()
                         && let Some(line) = status.health
                     {
                         eprintln!("{line}");
