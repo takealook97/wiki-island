@@ -23,11 +23,10 @@ pub(crate) fn sync_exports(vault: &Vault) {
     }
 }
 
-/// Apply `--local` / `--online` after the normal setup and report the switch.
-fn apply_local_only(vault: &Vault, local: bool, online: bool, output: &mut Output) -> Result<()> {
-    if local {
-        vault.set_local_only(true)?;
-    } else if online {
+/// Apply `--online` after the normal setup and report the switch. `--local`
+/// was recorded by setup itself, before the background service step.
+fn apply_local_only(vault: &Vault, online: bool, output: &mut Output) -> Result<()> {
+    if online {
         vault.set_local_only(false)?;
         let connected = vault.sync_status().is_ok_and(|status| status.configured)
             || publish_cmd::configured(vault).is_ok_and(|parent| parent.is_some());
@@ -68,6 +67,10 @@ pub(crate) fn run_standalone(
 ) -> Result<Output> {
     let root = root.clone();
     match command {
+        Command::Setup { github, online, .. } if wi_store::LOCAL_EDITION && (github || online) => {
+            // Refused before any setup step runs.
+            anyhow::bail!(wi_store::LOCAL_EDITION_REFUSAL)
+        }
         Command::Setup { .. } | Command::Uninstall => {
             let home = setup_cmd::home()?;
             let root = setup_cmd::root(&root, &home);
@@ -86,15 +89,15 @@ pub(crate) fn run_standalone(
                     &setup_cmd::executable()?,
                     codex_home.as_deref(),
                     wi_export::service::default_runner(),
-                    primary,
-                    name.as_deref(),
+                    setup_cmd::Choices {
+                        primary,
+                        name: name.as_deref(),
+                        local,
+                    },
                 )?;
                 let vault = Vault::open(&root)?;
-                apply_local_only(&vault, local, online, &mut output)?;
+                apply_local_only(&vault, online, &mut output)?;
                 if github {
-                    if wi_store::LOCAL_EDITION {
-                        anyhow::bail!(wi_store::LOCAL_EDITION_REFUSAL);
-                    }
                     if vault.local_only()? {
                         anyhow::bail!(wi_store::LOCAL_ONLY_REFUSAL);
                     }

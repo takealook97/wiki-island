@@ -117,9 +117,10 @@ impl Fixture {
         );
         assert!(!self.path("started").exists(), "a process was started");
     }
+    /// Every `network.json` under the data root and the notes folder.
     fn network_file(&self) -> Vec<PathBuf> {
         let mut found = Vec::new();
-        let mut stack = vec![self.path("data")];
+        let mut stack = vec![self.path("data"), self.path("vault")];
         while let Some(dir) = stack.pop() {
             for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -171,7 +172,7 @@ fn setup_local_records_the_switch() {
     let text = f.ok(&["setup", "--local"]);
     assert!(text.contains(ON), "{text}");
     let files = f.network_file();
-    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files, [f.path("vault/.git/wi/network.json")]);
     assert_eq!(
         fs::read_to_string(&files[0]).unwrap(),
         r#"{"version":1,"local_only":true}"#
@@ -193,7 +194,7 @@ fn uninstall_then_setup_keeps_local_only_on() {
     let f = Fixture::new();
     f.ok(&["setup", "--local"]);
     f.ok(&["uninstall"]);
-    assert_eq!(f.network_file().len(), 1);
+    assert_eq!(f.network_file(), [f.path("vault/.git/wi/network.json")]);
     let text = f.ok(&["setup"]);
     assert!(text.contains(ON), "{text}");
 }
@@ -282,9 +283,15 @@ fn sync_resumes_after_online() {
     assert_ne!(git(&remote, &["for-each-ref"]), refs);
 }
 
+/// The Notion settings in this device's state folder for the one vault.
 fn notion_config(f: &Fixture) -> PathBuf {
-    let files = f.network_file();
-    files[0].parent().unwrap().join("notion/config.json")
+    let config = fs::read_to_string(f.path("vault/.wiki-island/config.toml")).unwrap();
+    let id = config
+        .lines()
+        .find_map(|line| line.strip_prefix("vault_id = "))
+        .unwrap()
+        .trim_matches('"');
+    f.path("data/vaults").join(id).join("notion/config.json")
 }
 
 #[test]
@@ -342,7 +349,6 @@ fn doctor_shows_the_network_line_in_each_state() {
         f.ok(&["doctor"])
             .contains("[ok] network: Sync is connected.")
     );
-    // Records the switch as off, which locates the device state folder.
     f.ok(&["setup", "--online"]);
     let config = notion_config(&f);
     fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -367,4 +373,161 @@ fn doctor_shows_the_network_line_in_each_state() {
         "{text}"
     );
     assert_eq!(f.json(&["doctor"])["local_only"], true);
+}
+
+/// A stand-in `git` that turns local only on during its first start and
+/// then runs the real `git`, so the attempt could otherwise continue.
+fn flipping_git(f: &Fixture) {
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    f.script(
+        "stand-ins/git",
+        &format!(
+            concat!(
+                "#!/bin/sh\necho \"git $*\" >> \"{started}\"\n",
+                "if test ! -e \"{flag}\"; then touch \"{flag}\"\n",
+                "printf '{{\"version\":1,\"local_only\":true}}' > \"{record}\"\nfi\n",
+                "exec \"{real}\" \"$@\"\n",
+            ),
+            started = f.path("started").display(),
+            flag = f.path("flipped").display(),
+            record = f.path("vault/.git/wi/network.json").display(),
+            real = real.trim(),
+        ),
+    );
+}
+
+#[test]
+fn a_sync_attempt_starts_no_git_after_the_switch_turns_on() {
+    let f = Fixture::new();
+    f.ok(&["setup"]);
+    let remote = f.connect_remote();
+    f.ok(&["write", "pending.md", "--content", "pending\n"]);
+    let refs = git(&remote, &["for-each-ref"]);
+    let state = fs::read(f.path("vault/.git/wi/sync-state.json")).unwrap();
+    flipping_git(&f);
+    let out = f.run_recorded(&["sync"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        format!("error: {REFUSAL}")
+    );
+    let started = fs::read_to_string(f.path("started")).unwrap();
+    assert_eq!(started.lines().count(), 1, "{started}");
+    assert!(started.starts_with("git "), "{started}");
+    assert!(started.contains(" ls-remote "), "{started}");
+    assert_eq!(git(&remote, &["for-each-ref"]), refs);
+    // The refusal is not a transport failure: no retry state was recorded.
+    assert_eq!(
+        fs::read(f.path("vault/.git/wi/sync-state.json")).unwrap(),
+        state
+    );
+}
+
+/// Service managers like the fixture's, except that `start` runs `hook`
+/// first and exits with `code`.
+fn service_stand_ins(f: &Fixture, hook: &str, code: u8) {
+    f.script(
+        "bin/launchctl",
+        &format!(
+            "#!/bin/sh\ncase $1 in\nprint) test -f \"$HOME/loaded\";;\nbootstrap) {hook}\ntouch \"$HOME/loaded\"; exit {code};;\nbootout) rm -f \"$HOME/loaded\";;\nesac\n"
+        ),
+    );
+    f.script(
+        "bin/systemctl",
+        &format!(
+            concat!(
+                "#!/bin/sh\nshift\ncase $1 in\n",
+                "show-environment) exit 0;;\n",
+                "is-enabled) if test -f \"$HOME/enabled\"; then echo enabled; else echo disabled; exit 1; fi; exit 0;;\n",
+                "is-active) if test -f \"$HOME/active\"; then echo active; else echo inactive; exit 3; fi; exit 0;;\n",
+                "enable) touch \"$HOME/enabled\";;\n",
+                "disable) rm -f \"$HOME/enabled\" \"$HOME/active\";;\n",
+                "start|restart) {hook}\ntouch \"$HOME/active\"; exit {code};;\n",
+                "stop) rm -f \"$HOME/active\";;\n",
+                "esac\nexit 0\n",
+            ),
+            hook = hook,
+            code = code,
+        ),
+    );
+}
+
+/// Stop the recorded service so the next setup starts it again.
+fn stop_service(f: &Fixture) {
+    for flag in ["loaded", "active", "enabled"] {
+        let _ = fs::remove_file(f.path("home").join(flag));
+    }
+}
+
+#[test]
+fn setup_local_records_before_the_service_starts() {
+    let f = Fixture::new();
+    f.ok(&["setup"]);
+    f.connect_remote();
+    stop_service(&f);
+    let record = f.path("vault/.git/wi/network.json");
+    let seen = f.path("seen-at-start");
+    service_stand_ins(
+        &f,
+        &format!(
+            "cat \"{}\" > \"{seen}\" 2>/dev/null || echo absent > \"{seen}\"",
+            record.display(),
+            seen = seen.display(),
+        ),
+        0,
+    );
+    f.ok(&["setup", "--local"]);
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap(),
+        r#"{"version":1,"local_only":true}"#,
+        "the service started before local only was recorded"
+    );
+}
+
+#[test]
+fn setup_local_stays_on_when_a_later_step_fails() {
+    let f = Fixture::new();
+    f.ok(&["setup"]);
+    f.connect_remote();
+    stop_service(&f);
+    service_stand_ins(&f, ":", 1);
+    let out = f.run(&["setup", "--local"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(
+        fs::read_to_string(f.path("vault/.git/wi/network.json")).unwrap(),
+        r#"{"version":1,"local_only":true}"#
+    );
+    f.refused(&f.run_recorded(&["sync"]));
+}
+
+#[test]
+fn status_reports_local_only_over_damaged_settings() {
+    let f = Fixture::new();
+    f.ok(&["setup"]);
+    f.connect_remote();
+    f.ok(&["setup", "--local"]);
+    fs::write(f.sync_config(), b"{{{ not json").unwrap();
+    let config = notion_config(&f);
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, b"{{{ not json").unwrap();
+    for (args, line) in [
+        (
+            &["sync", "status"][..],
+            "Local only: these notes stay on this device. Run wi setup --online to allow sync again.",
+        ),
+        (
+            &["publish", "notion", "status"],
+            "Local only: these notes stay on this device. Run wi setup --online to allow publishing again.",
+        ),
+    ] {
+        assert_eq!(f.ok(args).trim_end(), line, "{args:?}");
+        assert_eq!(f.json(args)["local_only"], true, "{args:?}");
+    }
 }

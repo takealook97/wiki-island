@@ -8,7 +8,7 @@ use std::io::Write;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use wi_notion::{MapStore, NoteSource, PublishNote, PublishOptions, TokenSource};
+use wi_notion::{MapStore, NoteSource, Permit, PublishNote, PublishOptions, TokenSource};
 use wi_store::Vault;
 
 use super::super::Output;
@@ -22,21 +22,28 @@ pub(crate) fn run(vault: &super::super::Session, command: PublishCommand) -> Res
     let PublishCommand::Notion { command } = command;
     match command {
         Some(NotionCommand::Setup { parent }) => {
-            refuse_local_only(vault)?;
-            let token = read_token()?;
-            setup_with(vault, &parent, &token, &KeychainStore)?;
+            setup_with(vault, &parent, &read_token, &KeychainStore)?;
             Ok(Output {
                 human: "Notion publishing is set up on this device; run wi publish notion to publish now.".into(),
                 json: status(vault)?,
             })
         }
         Some(NotionCommand::Status) => {
-            let mut value = status(vault)?;
+            // The switch first: while it is on, damaged publishing settings
+            // do not hide it, and the settings appear only if readable.
             let local_only = vault.local_only()?;
-            value["local_only"] = json!(local_only);
-            let human = if local_only {
-                "Local only: these notes stay on this device. Run wi setup --online to allow publishing again.".to_owned()
-            } else if value["configured"] != true {
+            let value = status(vault);
+            if local_only {
+                let mut value = value.unwrap_or_else(|_| json!({}));
+                value["local_only"] = json!(true);
+                return Ok(Output {
+                    human: "Local only: these notes stay on this device. Run wi setup --online to allow publishing again.".into(),
+                    json: value,
+                });
+            }
+            let mut value = value?;
+            value["local_only"] = json!(false);
+            let human = if value["configured"] != true {
                 "Notion publishing is not set up on this device; run wi publish notion setup --parent <page>.".to_owned()
             } else if value["failures"].as_u64().unwrap_or(0) > 0 {
                 "Notion publishing will retry automatically; your notes are unaffected.".to_owned()
@@ -248,14 +255,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Save the token, then the parent. The token never reaches the vault,
-/// the data directory, logs or output.
+/// Read the token, then save it and the parent. The token never reaches
+/// the vault, the data directory, logs or output. Local only is checked
+/// before the token is read and again immediately before anything is
+/// stored, since it may turn on while the owner types the token.
 pub(crate) fn setup_with(
     vault: &Vault,
     parent: &str,
-    token: &str,
+    read: &dyn Fn() -> Result<String>,
     secrets: &dyn SecretStore,
 ) -> Result<()> {
+    refuse_local_only(vault)?;
+    let token = read()?;
+    let token = token.as_str();
     let parent = parse_parent(parent)?;
     if !valid_token(token) {
         bail!(
@@ -282,6 +294,7 @@ pub(crate) fn setup_with(
             "Notion publishing already uses another parent page on this device; remove its publishing state to change it."
         );
     }
+    refuse_local_only(vault)?;
     secrets.save(vault.vault_id(), token)?;
     write_json(
         &dir.join("config.json"),
@@ -376,8 +389,16 @@ pub(crate) fn publish_now(
     if let Some(base) = api_base {
         options.api_base_url = base.to_owned();
     }
+    // Checked before every request, so a run admitted above sends nothing
+    // more once local only turns on.
+    let switch = vault.local_only_switch();
+    options.permit = Some(Permit::new(move || !switch.is_on()));
     let result = MapStore::open(dir.join("map.json"))
         .and_then(|mut map| wi_notion::publish(&Committed(vault), tokens, &mut map, &options));
+    if let Err(wi_notion::Error::Refused) = result {
+        // Not a failure of the service: no retry state is recorded.
+        bail!(wi_store::LOCAL_ONLY_REFUSAL);
+    }
     let now = now_ms();
     let failed = match &result {
         Ok(report) => !report.failed.is_empty(),

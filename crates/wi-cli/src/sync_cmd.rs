@@ -27,13 +27,29 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
             })
         }
         Some(SyncCommand::Status) => {
-            let status = vault.sync_status()?;
+            // The switch first: while it is on, damaged connection settings
+            // do not hide it, and the settings appear only if readable.
             let local_only = vault.local_only()?;
-            let human = if wi_store::LOCAL_EDITION {
-                super::edition::LOCAL_EDITION_LINE
-            } else if local_only {
-                "Local only: these notes stay on this device. Run wi setup --online to allow sync again."
-            } else if !status.configured {
+            let status = vault.sync_status();
+            if local_only {
+                let mut json = status
+                    .ok()
+                    .and_then(|status| serde_json::to_value(status).ok())
+                    .unwrap_or_else(|| serde_json::json!({}));
+                json["local_only"] = serde_json::json!(true);
+                let human = if wi_store::LOCAL_EDITION {
+                    json["local_edition"] = serde_json::json!(true);
+                    super::edition::LOCAL_EDITION_LINE
+                } else {
+                    "Local only: these notes stay on this device. Run wi setup --online to allow sync again."
+                };
+                return Ok(Output {
+                    human: human.into(),
+                    json,
+                });
+            }
+            let status = status?;
+            let human = if !status.configured {
                 "Sync is not connected; run wi sync setup <url>."
             } else if status.failures > 0 {
                 "Notes are saved here; sync will retry automatically."
@@ -41,10 +57,7 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
                 "Sync is connected."
             };
             let mut json = serde_json::to_value(status)?;
-            json["local_only"] = serde_json::json!(local_only);
-            if wi_store::LOCAL_EDITION {
-                json["local_edition"] = serde_json::json!(true);
-            }
+            json["local_only"] = serde_json::json!(false);
             Ok(Output {
                 human: human.into(),
                 json,
@@ -118,14 +131,22 @@ fn gh(args: &[&str]) -> Option<std::process::Output> {
 #[cfg(feature = "network")]
 fn github_with(
     root: &Path,
-    run: &dyn Fn(&[&str]) -> Option<std::process::Output>,
+    gh: &dyn Fn(&[&str]) -> Option<std::process::Output>,
 ) -> Result<String> {
     let vault = wi_store::Vault::open(root)?;
+    // Checked before every `gh` start: local only may turn on while an
+    // earlier call runs.
+    let run = |args: &[&str]| -> Result<Option<std::process::Output>> {
+        if vault.local_only()? {
+            bail!(wi_store::LOCAL_ONLY_REFUSAL);
+        }
+        Ok(gh(args))
+    };
     if vault.storage_mode() != wi_store::StorageMode::Git {
         bail!("This folder uses file sync; remote git sync needs a git-mode notes folder.");
     }
     let fallback = "Connect an existing private repository with: wi sync setup <url>.";
-    let Some(output) = run(&["api", "user", "--jq", ".login"]) else {
+    let Some(output) = run(&["api", "user", "--jq", ".login"])? else {
         return Ok(fallback.into());
     };
     if !output.status.success() {
@@ -144,7 +165,7 @@ fn github_with(
         .and_then(|root| super::setup_name::recorded(&root))
         .and_then(|naming| naming.name);
     let repo = repository(&login, name.as_deref());
-    let Some(exists) = run(&["repo", "view", &repo, "--json", "isPrivate"]) else {
+    let Some(exists) = run(&["repo", "view", &repo, "--json", "isPrivate"])? else {
         return Ok(fallback.into());
     };
     if exists.status.success() {
@@ -155,7 +176,7 @@ fn github_with(
             );
         }
     } else {
-        let Some(created) = run(&["repo", "create", &repo, "--private"]) else {
+        let Some(created) = run(&["repo", "create", &repo, "--private"])? else {
             return Ok(fallback.into());
         };
         if !created.status.success() {
@@ -227,6 +248,21 @@ mod tests {
             assert!(message.contains("wi sync setup <url>"));
             assert!(!vault.sync_status().unwrap().configured);
         }
+    }
+    #[test]
+    fn no_gh_starts_after_the_switch_turns_on() {
+        let (_temp, vault) = fixture();
+        let calls = std::cell::RefCell::new(Vec::new());
+        let error = github_with(vault.root(), &|args| {
+            calls.borrow_mut().push(args.join(" "));
+            // `wi setup --local` finishes while the account is looked up.
+            vault.set_local_only(true).unwrap();
+            output(true, "sample-owner\n")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_REFUSAL);
+        assert_eq!(*calls.borrow(), ["api user --jq .login"]);
+        assert!(!vault.sync_status().unwrap().configured);
     }
     #[test]
     fn private_repository_is_created_or_reused_and_public_is_refused() {

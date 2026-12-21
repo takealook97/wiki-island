@@ -15,6 +15,10 @@ pub(crate) fn run(cli: Cli) -> Result<Output> {
         json,
         command,
     } = cli;
+    #[cfg(not(feature = "network"))]
+    if let Some(answer) = super::edition::answer(&command) {
+        return answer;
+    }
     if matches!(
         command,
         Command::Mcp { .. }
