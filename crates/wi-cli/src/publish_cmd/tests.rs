@@ -16,6 +16,9 @@ struct Mock {
     base: String,
     requests: Arc<Mutex<Vec<(String, String)>>>,
     status: Arc<AtomicU16>,
+    /// A switch record written once, when the next request arrives and
+    /// before it is answered.
+    flip: Arc<Mutex<Option<PathBuf>>>,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -28,7 +31,9 @@ impl Mock {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let status = Arc::new(AtomicU16::new(200));
         let stop = Arc::new(AtomicBool::new(false));
-        let (log, code, halt) = (requests.clone(), status.clone(), stop.clone());
+        let flip = Arc::new(Mutex::new(None::<PathBuf>));
+        let (log, code, halt, record) =
+            (requests.clone(), status.clone(), stop.clone(), flip.clone());
         let handle = std::thread::spawn(move || {
             while !halt.load(Ordering::Relaxed) {
                 let mut stream = match listener.accept() {
@@ -64,6 +69,9 @@ impl Mock {
                 log.lock()
                     .unwrap()
                     .push((method.to_owned(), path.to_owned()));
+                if let Some(switch) = record.lock().unwrap().take() {
+                    std::fs::write(switch, br#"{"version":1,"local_only":true}"#).unwrap();
+                }
                 let status = code.load(Ordering::Relaxed);
                 let reply = match method {
                     _ if status != 200 => json!({"object":"error"}),
@@ -82,6 +90,7 @@ impl Mock {
             base,
             requests,
             status,
+            flip,
             stop,
             handle: Some(handle),
         }
@@ -422,7 +431,7 @@ fn a_publish_run_stops_when_the_switch_turns_on_and_records_no_backoff() {
         }
     }
     let error = publish_now(&f.vault, &Flip(&f.vault), Some(&mock.base), true).unwrap_err();
-    assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_REFUSAL);
+    assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_INTERRUPTED);
     assert_eq!(mock.count(), 0, "a request was sent");
     assert_eq!(std::fs::read(&state).ok(), before, "backoff was recorded");
 }
@@ -451,4 +460,25 @@ fn local_only_starts_no_publisher_and_background_publish_refuses() {
     f.vault.set_local_only(false).unwrap();
     publish_now(&f.vault, &Token, Some(&mock.base), false).unwrap();
     assert!(mock.count() > 0);
+}
+
+#[test]
+fn a_refusal_after_an_accepted_request_does_not_claim_nothing_was_sent() {
+    let f = fixture();
+    let mock = Mock::new();
+    setup_with(&f.vault, PARENT, &|| Ok(TOKEN.into()), &Memory::default()).unwrap();
+    save(&f.vault, "a.md", "# A\n");
+    save(&f.vault, "b.md", "# B\n");
+    // The service accepts the first request; local only turns on before
+    // the next one is asked for.
+    *mock.flip.lock().unwrap() = Some(f.vault.root().join(".git/wi/network.json"));
+    let error = publish_now(&f.vault, &Token, Some(&mock.base), false).unwrap_err();
+    assert_eq!(mock.count(), 1, "the first request was not accepted");
+    assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_INTERRUPTED);
+    let shown = super::super::super::errors::plain_error(
+        &error,
+        &super::super::super::errors::Root::new(f.vault.root()),
+    );
+    assert_eq!(shown, wi_store::LOCAL_ONLY_INTERRUPTED);
+    assert!(!shown.contains("nothing was sent"), "{shown}");
 }

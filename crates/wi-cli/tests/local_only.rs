@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const REFUSAL: &str = "These notes are set to stay on this device, so nothing was sent. Run wi setup --online to allow sync and publishing again.";
+const INTERRUPTED: &str = "Local only was turned on while this was running, so it stopped. What was already sent stays where it is.";
 const ON: &str =
     "Local only is on: these notes stay on this device, and sync and publishing are off.";
 const OFF_EMPTY: &str =
@@ -416,7 +417,7 @@ fn a_sync_attempt_starts_no_git_after_the_switch_turns_on() {
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim_end(),
-        format!("error: {REFUSAL}")
+        format!("error: {INTERRUPTED}")
     );
     let started = fs::read_to_string(f.path("started")).unwrap();
     assert_eq!(started.lines().count(), 1, "{started}");
@@ -530,4 +531,122 @@ fn status_reports_local_only_over_damaged_settings() {
         assert_eq!(f.ok(args).trim_end(), line, "{args:?}");
         assert_eq!(f.json(args)["local_only"], true, "{args:?}");
     }
+}
+
+#[test]
+fn setup_online_repairs_a_directory_record() {
+    let f = Fixture::new();
+    f.ok(&["setup"]);
+    let record = f.path("vault/.git/wi/network.json");
+    fs::create_dir_all(&record).unwrap();
+    assert_eq!(f.json(&["sync", "status"])["local_only"], true);
+    f.ok(&["setup", "--online"]);
+    assert!(fs::symlink_metadata(&record).unwrap().is_file());
+    assert_eq!(f.json(&["sync", "status"])["local_only"], false);
+}
+
+/// The keys of a JSON object, sorted.
+fn keys(value: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn status_and_doctor_read_no_connection_setting_while_local_only() {
+    let f = Fixture::new();
+    f.ok(&["setup"]);
+    f.connect_remote();
+    let config = notion_config(&f);
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        br#"{"version":1,"parent_page_id":"0123456789abcdef0123456789abcdef"}"#,
+    )
+    .unwrap();
+    f.ok(&["setup", "--local"]);
+    let doctor_code = f.run(&["doctor", "--json"]).status.code();
+    let damaged = [
+        f.sync_config(),
+        f.path("vault/.git/wi/sync-state.json"),
+        config.clone(),
+        config.with_file_name("map.json"),
+    ];
+    for file in &damaged {
+        let saved = fs::read(file).ok();
+        fs::write(file, b"{{{ not json").unwrap();
+        for args in [&["sync", "status"][..], &["publish", "notion", "status"]] {
+            let value = f.json(args);
+            // `warnings` is the envelope every notes-folder command adds.
+            assert_eq!(
+                keys(&value),
+                ["local_only", "warnings"],
+                "{args:?} {file:?}: {value}"
+            );
+            assert_eq!(value["local_only"], true);
+        }
+        let out = f.run(&["doctor", "--json"]);
+        assert_eq!(out.status.code(), doctor_code, "{file:?}: {out:?}");
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["local_only"], true, "{file:?}");
+        match saved {
+            Some(bytes) => fs::write(file, bytes).unwrap(),
+            None => fs::remove_file(file).unwrap(),
+        }
+    }
+}
+
+/// Service managers that record every start in `service-calls`.
+fn recording_service(f: &Fixture) {
+    let calls = f.path("service-calls");
+    for name in ["launchctl", "systemctl"] {
+        f.script(
+            &format!("bin/{name}"),
+            &format!(
+                "#!/bin/sh\necho \"{name} $*\" >> \"{}\"\nexit 0\n",
+                calls.display()
+            ),
+        );
+    }
+}
+
+/// Every file under `dir`, recursively.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn setup_github_refuses_before_any_setup_step() {
+    let f = Fixture::new();
+    f.ok(&["setup", "--local"]);
+    // A fresh home: any agent configuration or skill file setup writes
+    // would appear here.
+    fs::remove_dir_all(f.path("home")).unwrap();
+    fs::create_dir_all(f.path("home")).unwrap();
+    recording_service(&f);
+    f.refused(&f.run_recorded(&["setup", "--github"]));
+    assert!(!f.path("service-calls").exists(), "a service command ran");
+    assert_eq!(files(&f.path("home")), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn setup_github_on_a_fresh_folder_goes_through_setup() {
+    let f = Fixture::new();
+    let out = f.run_recorded(&["setup", "--github"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(f.path("vault/.wiki-island/config.toml").exists());
+    let started = fs::read_to_string(f.path("started")).unwrap();
+    assert!(started.contains("gh api user"), "{started}");
 }

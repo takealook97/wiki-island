@@ -40,7 +40,7 @@ pub(crate) fn answer(command: &super::args::Command) -> Option<anyhow::Result<su
                 PublishCommand::Notion {
                     command: Some(NotionCommand::Status),
                 },
-        } => status(json!({"configured": false, "local_only": true, "local_edition": true})),
+        } => status(json!({"local_only": true, "local_edition": true})),
         Command::Sync { .. } | Command::Publish { .. } => Some(Err(wi_store::StoreError::Invalid(
             wi_store::LOCAL_EDITION_REFUSAL.into(),
         )
