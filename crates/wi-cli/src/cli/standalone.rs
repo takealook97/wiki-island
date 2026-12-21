@@ -83,6 +83,15 @@ pub(crate) fn run_standalone(
                 name,
             } = command
             {
+                // Before any setup step: an existing history whose switch is
+                // on refuses `--github`. Opening never creates a folder.
+                if github
+                    && !online
+                    && let Ok(vault) = Vault::open(&root)
+                    && vault.local_only()?
+                {
+                    anyhow::bail!(wi_store::LOCAL_ONLY_REFUSAL);
+                }
                 let mut output = setup_cmd::setup(
                     &root,
                     &home,

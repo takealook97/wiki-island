@@ -29,19 +29,15 @@ pub(crate) fn run(vault: &super::super::Session, command: PublishCommand) -> Res
             })
         }
         Some(NotionCommand::Status) => {
-            // The switch first: while it is on, damaged publishing settings
-            // do not hide it, and the settings appear only if readable.
-            let local_only = vault.local_only()?;
-            let value = status(vault);
-            if local_only {
-                let mut value = value.unwrap_or_else(|_| json!({}));
-                value["local_only"] = json!(true);
+            // The switch first: while it is on, no publishing setting is
+            // read, so a damaged one neither hides it nor shows a stale count.
+            if vault.local_only()? {
                 return Ok(Output {
                     human: "Local only: these notes stay on this device. Run wi setup --online to allow publishing again.".into(),
-                    json: value,
+                    json: json!({"local_only": true}),
                 });
             }
-            let mut value = value?;
+            let mut value = status(vault)?;
             value["local_only"] = json!(false);
             let human = if value["configured"] != true {
                 "Notion publishing is not set up on this device; run wi publish notion setup --parent <page>.".to_owned()
@@ -396,8 +392,9 @@ pub(crate) fn publish_now(
     let result = MapStore::open(dir.join("map.json"))
         .and_then(|mut map| wi_notion::publish(&Committed(vault), tokens, &mut map, &options));
     if let Err(wi_notion::Error::Refused) = result {
-        // Not a failure of the service: no retry state is recorded.
-        bail!(wi_store::LOCAL_ONLY_REFUSAL);
+        // Not a failure of the service: no retry state is recorded. Earlier
+        // requests of this run may have been sent.
+        bail!(wi_store::LOCAL_ONLY_INTERRUPTED);
     }
     let now = now_ms();
     let failed = match &result {

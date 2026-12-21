@@ -16,6 +16,10 @@ use crate::vault::Vault;
 /// The one sentence every refused network entry point returns.
 pub const LOCAL_ONLY_REFUSAL: &str = "These notes are set to stay on this device, so nothing was sent. Run wi setup --online to allow sync and publishing again.";
 
+/// The sentence a step refused mid-run returns: an earlier step of the same
+/// run may already have sent something.
+pub const LOCAL_ONLY_INTERRUPTED: &str = "Local only was turned on while this was running, so it stopped. What was already sent stays where it is.";
+
 /// Whether this build is the local edition: built without the `remote`
 /// feature, so it contains no code that contacts a remote.
 pub const LOCAL_EDITION: bool = cfg!(not(feature = "remote"));
@@ -71,7 +75,14 @@ impl Vault {
         // serializes concurrent writers (they share one temporary name)
         // and orders this write against a connection setup.
         let _guard = PublisherLock::acquire(&self.history)?;
-        durable::write_atomic(&self.network_file(), &bytes, self.history.durability())?;
+        let path = self.network_file();
+        // An empty directory at the path is a damaged record: it is removed
+        // so the rename below can replace it. A non-empty one is never
+        // removed, and the write fails.
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            let _ = std::fs::remove_dir(&path);
+        }
+        durable::write_atomic(&path, &bytes, self.history.durability())?;
         Ok(())
     }
 
@@ -82,6 +93,16 @@ impl Vault {
         }
         if self.local_only()? {
             return Err(StoreError::Invalid(LOCAL_ONLY_REFUSAL.into()));
+        }
+        Ok(())
+    }
+
+    /// The check made before each later step of a run the entry check
+    /// admitted: the run may already have sent something.
+    #[cfg(feature = "remote")]
+    pub(crate) fn interrupt_local_only(&self) -> Result<()> {
+        if self.local_only()? {
+            return Err(StoreError::Invalid(LOCAL_ONLY_INTERRUPTED.into()));
         }
         Ok(())
     }
@@ -305,12 +326,16 @@ mod tests {
             std::fs::read(&config).unwrap(),
             std::fs::read(&state).unwrap(),
         );
-        let guard = PublisherLock::acquire(&vault.history).unwrap();
+        // The second handle is opened before the lock is taken: opening
+        // replays under the same lock, which would otherwise hold the setup
+        // before its first check and let it pass without the re-check.
         let root = vault.root().to_path_buf();
         let data = temp.path().join("data");
         let index = temp.path().join("cache/index.sqlite3");
+        let (opened, wait_opened) = std::sync::mpsc::channel();
+        let (go, wait_go) = std::sync::mpsc::channel::<()>();
         let setup = std::thread::spawn(move || {
-            let vault = Vault::open_placed(
+            let second = Vault::open_placed(
                 root,
                 OpenOptions {
                     index_path: Some(index),
@@ -321,12 +346,18 @@ mod tests {
                 },
             )
             .unwrap();
-            vault
+            opened.send(()).unwrap();
+            wait_go.recv().unwrap();
+            second
                 .sync_setup("https://example.invalid/second.git")
                 .map(|_| ())
         });
-        // The setup passed its first check and now waits for the lock.
+        wait_opened.recv().unwrap();
+        let guard = PublisherLock::acquire(&vault.history).unwrap();
+        go.send(()).unwrap();
+        // The setup passes its first check (off) and waits for the lock.
         std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!setup.is_finished(), "the setup did not wait for the lock");
         std::fs::write(vault.network_file(), br#"{"version":1,"local_only":true}"#).unwrap();
         drop(guard);
         let refusal = setup.join().unwrap().unwrap_err().to_string();
@@ -338,6 +369,48 @@ mod tests {
             ),
             saved
         );
+    }
+
+    #[test]
+    fn set_local_only_replaces_an_empty_directory() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        for on in [false, true] {
+            std::fs::create_dir_all(&path).unwrap();
+            vault.set_local_only(on).unwrap();
+            assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+            assert_eq!(vault.local_only().unwrap(), on);
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn set_local_only_fails_on_a_non_empty_directory() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("kept"), b"kept").unwrap();
+        assert!(vault.set_local_only(false).is_err());
+        assert_eq!(std::fs::read(path.join("kept")).unwrap(), b"kept");
+        assert!(vault.local_only().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_local_only_replaces_a_symlink() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let vault = vault(&temp);
+        let path = vault.network_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = temp.path().join("elsewhere.json");
+        std::fs::write(&target, b"kept").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        vault.set_local_only(false).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+        assert!(!vault.local_only().unwrap());
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept");
     }
 
     #[test]

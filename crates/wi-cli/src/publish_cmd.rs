@@ -62,7 +62,6 @@ mod local_edition {
             Some(NotionCommand::Status) => Ok(Output {
                 human: super::super::edition::LOCAL_EDITION_LINE.into(),
                 json: json!({
-                    "configured": false,
                     "local_only": true,
                     "local_edition": true,
                 }),

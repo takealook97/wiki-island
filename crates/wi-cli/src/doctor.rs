@@ -8,6 +8,9 @@ use wi_export::local::Naming;
 use wi_store::Vault;
 
 pub(crate) fn doctor(vault: &Vault) -> Result<Output> {
+    // The switch first; while it is on, the `network` check reads no
+    // connection setting.
+    let local_only = vault.local_only()?;
     let mut report = vault.doctor()?;
     // Requests are durable ingress records; converted agent tasks are
     // reported separately rather than as stale owner warnings.
@@ -31,7 +34,6 @@ pub(crate) fn doctor(vault: &Vault) -> Result<Output> {
     if let Some(check) = apps_check(vault) {
         report.checks.push(check);
     }
-    let local_only = vault.local_only()?;
     report.checks.push(network_check(vault, local_only));
     for check in &mut report.checks {
         if check.detail.contains("i/o error") || check.detail.contains("os error") {
@@ -83,16 +85,21 @@ pub(crate) fn doctor(vault: &Vault) -> Result<Output> {
 }
 
 /// What this device may send for these notes. Reads local files only.
+/// While local only is on, no connection setting is read.
 fn network_check(vault: &Vault, local_only: bool) -> wi_store::Check {
-    let sync = vault.sync_status().is_ok_and(|status| status.configured);
-    let notion = super::publish_cmd::configured(vault).is_ok_and(|parent| parent.is_some());
-    let detail = match (local_only, sync, notion) {
-        _ if wi_store::LOCAL_EDITION => super::edition::LOCAL_EDITION_DOCTOR,
-        (true, _, _) => "Local only: nothing leaves this device.",
-        (false, true, true) => "Sync and Notion publishing are connected.",
-        (false, true, false) => "Sync is connected.",
-        (false, false, true) => "Notion publishing is connected.",
-        (false, false, false) => "Nothing is connected; notes stay on this device.",
+    let detail = if wi_store::LOCAL_EDITION {
+        super::edition::LOCAL_EDITION_DOCTOR
+    } else if local_only {
+        "Local only: nothing leaves this device."
+    } else {
+        let sync = vault.sync_status().is_ok_and(|status| status.configured);
+        let notion = super::publish_cmd::configured(vault).is_ok_and(|parent| parent.is_some());
+        match (sync, notion) {
+            (true, true) => "Sync and Notion publishing are connected.",
+            (true, false) => "Sync is connected.",
+            (false, true) => "Notion publishing is connected.",
+            (false, false) => "Nothing is connected; notes stay on this device.",
+        }
     };
     wi_store::Check {
         name: "network",

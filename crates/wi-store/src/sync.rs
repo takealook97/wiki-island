@@ -17,7 +17,10 @@ mod remote;
 mod transport;
 
 pub use background::SyncHandle;
-pub use local_only::{LOCAL_EDITION, LOCAL_EDITION_REFUSAL, LOCAL_ONLY_REFUSAL, LocalOnlySwitch};
+pub use local_only::{
+    LOCAL_EDITION, LOCAL_EDITION_REFUSAL, LOCAL_ONLY_INTERRUPTED, LOCAL_ONLY_REFUSAL,
+    LocalOnlySwitch,
+};
 
 const CONFIG: &str = "sync-config.json";
 const STATE: &str = "sync-state.json";

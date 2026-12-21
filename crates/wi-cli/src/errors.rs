@@ -14,7 +14,10 @@ pub(crate) const GENERIC: &str =
 /// engine jargon are never shown.
 pub(crate) fn plain_error(error: &anyhow::Error, root: &Root) -> String {
     let text = error.to_string();
-    if text == wi_store::LOCAL_ONLY_REFUSAL || text == wi_store::LOCAL_EDITION_REFUSAL {
+    if text == wi_store::LOCAL_ONLY_REFUSAL
+        || text == wi_store::LOCAL_ONLY_INTERRUPTED
+        || text == wi_store::LOCAL_EDITION_REFUSAL
+    {
         return text;
     }
     if let Some(e) = error.downcast_ref::<StoreError>() {
@@ -137,6 +140,7 @@ fn store_sentence(error: &StoreError, root: &Root) -> String {
         StoreError::Edit(refusal) => edit_refused(root, refusal),
         StoreError::Invalid(message)
             if message == wi_store::LOCAL_ONLY_REFUSAL
+                || message == wi_store::LOCAL_ONLY_INTERRUPTED
                 || message == wi_store::LOCAL_EDITION_REFUSAL =>
         {
             message.clone()

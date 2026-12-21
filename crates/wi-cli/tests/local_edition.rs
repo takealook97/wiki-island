@@ -263,6 +263,9 @@ fn status_doctor_and_version_identify_the_edition() {
         let value = f.json(args);
         assert_eq!(value["local_only"], true, "{args:?}: {value}");
         assert_eq!(value["local_edition"], true, "{args:?}: {value}");
+        let mut keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["local_edition", "local_only"], "{args:?}: {value}");
     }
     let doctor = f.ok(&["doctor"]);
     assert!(
@@ -365,5 +368,20 @@ fn mcp_round_trip_works() {
     drop(request);
     let _ = child.kill();
     let _ = child.wait();
+    assert!(f.started().is_empty(), "{}", f.started());
+}
+
+#[test]
+fn watch_ingests_a_dropped_note() {
+    let f = Fixture::new();
+    f.setup();
+    let mut watch = f.command(&["watch", "--duration", "3"], true);
+    let child = support::spawn(watch.stdout(Stdio::null()).stderr(Stdio::null()));
+    std::thread::sleep(Duration::from_millis(1000));
+    fs::write(f.path("vault/dropped.md"), "a dropped watcher word\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let found = f.json(&["search", "watcher"]);
+    assert_eq!(found["hits"][0]["rel_path"], "dropped.md", "{found}");
     assert!(f.started().is_empty(), "{}", f.started());
 }

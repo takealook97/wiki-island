@@ -27,16 +27,10 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
             })
         }
         Some(SyncCommand::Status) => {
-            // The switch first: while it is on, damaged connection settings
-            // do not hide it, and the settings appear only if readable.
-            let local_only = vault.local_only()?;
-            let status = vault.sync_status();
-            if local_only {
-                let mut json = status
-                    .ok()
-                    .and_then(|status| serde_json::to_value(status).ok())
-                    .unwrap_or_else(|| serde_json::json!({}));
-                json["local_only"] = serde_json::json!(true);
+            // The switch first: while it is on, no connection setting is
+            // read, so a damaged one neither hides it nor shows stale state.
+            if vault.local_only()? {
+                let mut json = serde_json::json!({"local_only": true});
                 let human = if wi_store::LOCAL_EDITION {
                     json["local_edition"] = serde_json::json!(true);
                     super::edition::LOCAL_EDITION_LINE
@@ -48,7 +42,7 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
                     json,
                 });
             }
-            let status = status?;
+            let status = vault.sync_status()?;
             let human = if !status.configured {
                 "Sync is not connected; run wi sync setup <url>."
             } else if status.failures > 0 {
@@ -135,11 +129,17 @@ fn github_with(
 ) -> Result<String> {
     let vault = wi_store::Vault::open(root)?;
     // Checked before every `gh` start: local only may turn on while an
-    // earlier call runs.
+    // earlier call runs. The first start is refused as nothing was sent;
+    // a later one stops a run that may already have created something.
+    let started = std::cell::Cell::new(false);
     let run = |args: &[&str]| -> Result<Option<std::process::Output>> {
         if vault.local_only()? {
+            if started.get() {
+                bail!(wi_store::LOCAL_ONLY_INTERRUPTED);
+            }
             bail!(wi_store::LOCAL_ONLY_REFUSAL);
         }
+        started.set(true);
         Ok(gh(args))
     };
     if vault.storage_mode() != wi_store::StorageMode::Git {
@@ -260,7 +260,7 @@ mod tests {
             output(true, "sample-owner\n")
         })
         .unwrap_err();
-        assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_REFUSAL);
+        assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_INTERRUPTED);
         assert_eq!(*calls.borrow(), ["api user --jq .login"]);
         assert!(!vault.sync_status().unwrap().configured);
     }
