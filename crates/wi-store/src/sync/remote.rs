@@ -36,7 +36,7 @@ impl Vault {
         }
         let result = self.sync_inner(&config);
         if let Err(StoreError::Invalid(message)) = &result
-            && message == LOCAL_ONLY_REFUSAL
+            && (message == LOCAL_ONLY_REFUSAL || message == LOCAL_ONLY_INTERRUPTED)
         {
             // Local only turned on during the attempt: nothing failed, so
             // the retry state is left as it was.
@@ -179,8 +179,8 @@ impl Vault {
     /// local files so a verbose transport cannot deadlock a full pipe.
     pub(super) fn transport(&self, args: &[&str]) -> Result<(bool, Vec<u8>, i32)> {
         // Checked before every spawn, so an attempt admitted earlier starts
-        // no new step once local only is on.
-        self.refuse_local_only()?;
+        // no later step once local only is on.
+        self.interrupt_local_only()?;
         let id = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
         let out_path = self.sync_file(&format!("transport-{id}.out"));
         let result = (|| {

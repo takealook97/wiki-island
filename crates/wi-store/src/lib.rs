@@ -60,8 +60,8 @@ pub use read::{
     GENERATION_CHANGED, NameStat, ReadResult, SearchOptions, SearchResponse, VERIFY_LIMIT, Withheld,
 };
 pub use sync::{
-    LOCAL_EDITION, LOCAL_EDITION_REFUSAL, LOCAL_ONLY_REFUSAL, LocalOnlySwitch, SyncHandle,
-    SyncReport, SyncStatus,
+    LOCAL_EDITION, LOCAL_EDITION_REFUSAL, LOCAL_ONLY_INTERRUPTED, LOCAL_ONLY_REFUSAL,
+    LocalOnlySwitch, SyncHandle, SyncReport, SyncStatus,
 };
 pub use vault::{
     CACHE_DIR_ENV, Hooks, IndexState, Ingress, InitReport, OpenOptions, OpenReport,
