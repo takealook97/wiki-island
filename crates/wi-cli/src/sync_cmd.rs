@@ -183,7 +183,16 @@ fn github_with(
             return Ok(fallback.into());
         }
     }
-    vault.sync_setup(&format!("https://github.com/{repo}.git"))?;
+    // A refusal here comes after a `gh` call ran, so the repository may
+    // already exist at the service: "nothing was sent" would be false.
+    match vault.sync_setup(&format!("https://github.com/{repo}.git")) {
+        Err(wi_store::StoreError::Invalid(message))
+            if message == wi_store::LOCAL_ONLY_REFUSAL && started.get() =>
+        {
+            bail!(wi_store::LOCAL_ONLY_INTERRUPTED)
+        }
+        other => other?,
+    };
     Ok("Private remote sync is connected; background care will synchronize your notes.".into())
 }
 
@@ -263,6 +272,25 @@ mod tests {
         assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_INTERRUPTED);
         assert_eq!(*calls.borrow(), ["api user --jq .login"]);
         assert!(!vault.sync_status().unwrap().configured);
+    }
+    #[test]
+    fn a_refusal_after_gh_ran_says_the_step_stopped() {
+        let (_temp, vault) = fixture();
+        let before = std::fs::read(vault.root().join(".git/wi/sync-config.json")).ok();
+        let error = github_with(vault.root(), &|args| match args[0..2] {
+            ["api", "user"] => output(true, "sample-owner\n"),
+            // The last `gh` call: the switch is on before `sync_setup` runs.
+            ["repo", "view"] => {
+                vault.set_local_only(true).unwrap();
+                output(true, "{\"isPrivate\":true}")
+            }
+            _ => panic!("unexpected command"),
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), wi_store::LOCAL_ONLY_INTERRUPTED);
+        assert!(!vault.sync_status().unwrap().configured);
+        let after = std::fs::read(vault.root().join(".git/wi/sync-config.json")).ok();
+        assert_eq!(before, after);
     }
     #[test]
     fn private_repository_is_created_or_reused_and_public_is_refused() {
