@@ -14,6 +14,13 @@ use crate::vault::Vault;
 /// The one sentence every refused network entry point returns.
 pub const LOCAL_ONLY_REFUSAL: &str = "These notes are set to stay on this device, so nothing was sent. Run wi setup --online to allow sync and publishing again.";
 
+/// Whether this build is the local edition: built without the `remote`
+/// feature, so it contains no code that contacts a remote.
+pub const LOCAL_EDITION: bool = cfg!(not(feature = "remote"));
+
+/// The one sentence every network command of the local edition returns.
+pub const LOCAL_EDITION_REFUSAL: &str = "This is the local edition of wiki-island: notes stay on this device, and it cannot sync or publish. Install the standard edition to use those.";
+
 const FILE: &str = "network.json";
 
 #[derive(Serialize, Deserialize)]
@@ -31,7 +38,11 @@ impl Vault {
     /// Whether local only is on. An absent file, or no data directory on
     /// this device, means off; a file that cannot be read or understood
     /// means on, so a damaged record never sends anything.
+    /// The local edition is always local only and reads no file.
     pub fn local_only(&self) -> Result<bool> {
+        if LOCAL_EDITION {
+            return Ok(true);
+        }
         let Ok(path) = self.network_file() else {
             return Ok(false);
         };
@@ -47,7 +58,16 @@ impl Vault {
 
     /// Record the switch. Nothing else is changed: saved connection
     /// settings stay as they are.
+    /// In the local edition, turning it on writes nothing and turning it
+    /// off is refused.
     pub fn set_local_only(&self, on: bool) -> Result<()> {
+        if LOCAL_EDITION {
+            return if on {
+                Ok(())
+            } else {
+                Err(StoreError::Invalid(LOCAL_EDITION_REFUSAL.into()))
+            };
+        }
         let path = self.network_file()?;
         let dir = path
             .parent()
@@ -64,6 +84,9 @@ impl Vault {
 
     /// The first statement of every network entry point.
     pub(crate) fn refuse_local_only(&self) -> Result<()> {
+        if LOCAL_EDITION {
+            return Err(StoreError::Invalid(LOCAL_EDITION_REFUSAL.into()));
+        }
         if self.local_only()? {
             return Err(StoreError::Invalid(LOCAL_ONLY_REFUSAL.into()));
         }
@@ -71,7 +94,7 @@ impl Vault {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "remote"))]
 mod tests {
     use super::*;
     use crate::{OpenOptions, Placement, StorageMode};

@@ -32,9 +32,12 @@ wi-sys = { path = "../wi-sys" }
 [features]
 # Crash and race hooks driven by `WI_FAULT` (tests only).
 fault-injection = ["wi-history/fault-injection"]
+# Sync with a git remote. Without it the crate has no code that contacts a
+# remote (the local edition).
+remote = []
 
 [dev-dependencies]
-wi-store = { path = ".", features = ["fault-injection"] }
+wi-store = { path = ".", features = ["fault-injection", "remote"] }
 tempfile = "3"
 rusqlite = { version = "0.37", features = ["bundled"] }
 wi-lifecycle = { path = "../wi-lifecycle" }

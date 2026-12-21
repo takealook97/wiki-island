@@ -4,6 +4,7 @@
 //!
 //! The timeout case runs in a child with `WI_SYNC_TIMEOUT_MS`, so the
 //! authentication case retains the normal transport deadline.
+#![cfg(feature = "remote")]
 #![cfg(windows)]
 
 use std::path::Path;

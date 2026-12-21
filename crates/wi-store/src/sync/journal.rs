@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 
 use wi_history::{FlushLock, Manifest, PublisherLock, SyncRepo, durable, hash_bytes};
 
-use crate::contained::{Dir, read_rel};
+use crate::contained::Dir;
+#[cfg(feature = "remote")]
+use crate::contained::read_rel;
 use crate::error::{Result, StoreError};
 use crate::exchange::{place, rename_no_replace};
 use crate::vault::Vault;
@@ -13,6 +15,7 @@ use crate::work::{WorkKind, WorkRequest};
 use super::*;
 
 impl Vault {
+    #[cfg(feature = "remote")]
     pub(super) fn apply_remote(
         &self,
         remote: Option<&str>,

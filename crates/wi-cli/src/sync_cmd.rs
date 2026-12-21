@@ -3,6 +3,7 @@ use super::{Output, Session};
 use anyhow::{Result, bail};
 use clap::Subcommand;
 use std::path::Path;
+#[cfg(feature = "network")]
 use std::process::{Command, Stdio};
 
 #[derive(Subcommand)]
@@ -28,7 +29,9 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
         Some(SyncCommand::Status) => {
             let status = vault.sync_status()?;
             let local_only = vault.local_only()?;
-            let human = if local_only {
+            let human = if wi_store::LOCAL_EDITION {
+                super::edition::LOCAL_EDITION_LINE
+            } else if local_only {
                 "Local only: these notes stay on this device. Run wi setup --online to allow sync again."
             } else if !status.configured {
                 "Sync is not connected; run wi sync setup <url>."
@@ -39,6 +42,9 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
             };
             let mut json = serde_json::to_value(status)?;
             json["local_only"] = serde_json::json!(local_only);
+            if wi_store::LOCAL_EDITION {
+                json["local_edition"] = serde_json::json!(true);
+            }
             Ok(Output {
                 human: human.into(),
                 json,
@@ -71,12 +77,20 @@ pub(crate) fn run(vault: &Session, command: Option<SyncCommand>) -> Result<Outpu
     }
 }
 
+/// The local edition has no `gh` code; `wi setup --github` refuses.
+#[cfg(not(feature = "network"))]
+pub(crate) fn github(_root: &Path) -> Result<String> {
+    bail!(wi_store::LOCAL_EDITION_REFUSAL)
+}
+
 /// This function is reached only by an explicit `wi setup --github`.
 /// Existing repositories are reused; no force push or history rewrite.
+#[cfg(feature = "network")]
 pub(crate) fn github(root: &Path) -> Result<String> {
     github_with(root, &gh)
 }
 
+#[cfg(feature = "network")]
 fn gh(args: &[&str]) -> Option<std::process::Output> {
     let mut child = Command::new("gh")
         .args(args)
@@ -101,6 +115,7 @@ fn gh(args: &[&str]) -> Option<std::process::Output> {
     }
 }
 
+#[cfg(feature = "network")]
 fn github_with(
     root: &Path,
     run: &dyn Fn(&[&str]) -> Option<std::process::Output>,
@@ -151,6 +166,7 @@ fn github_with(
     Ok("Private remote sync is connected; background care will synchronize your notes.".into())
 }
 
+#[cfg(feature = "network")]
 /// The hosting repository of a vault: `<login>/wiki-island-notes`, and
 /// `<login>/wiki-island-notes-<name>` for a vault with a recorded name.
 fn repository(login: &str, name: Option<&str>) -> String {
@@ -160,7 +176,7 @@ fn repository(login: &str, name: Option<&str>) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "network"))]
 mod tests {
     use super::*;
     #[test]

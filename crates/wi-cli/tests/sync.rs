@@ -1,4 +1,5 @@
 //! Sync and migration crash probes. All git remotes, data and homes are temporary.
+#![cfg(feature = "network")]
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

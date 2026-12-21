@@ -1,5 +1,6 @@
 //! The local only switch from the command line. Homes, data, caches and git
 //! remotes are temporary; stand-in `git` and `gh` record any start.
+#![cfg(feature = "network")]
 #![cfg(unix)]
 mod support;
 use serde_json::Value;
